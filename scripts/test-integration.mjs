@@ -228,6 +228,11 @@ try {
   assert.equal(subset.samples.length,1);assert.equal(subset.samples[0].filename,'nap_demo_A.fq');
   assert.equal(subset.samples[0].reads,6);assert.equal(subset.samples[0].assigned,6);
   assert.equal(subset.representatives,1);assert.deepEqual(subset.nap.selectedFiles,['nap_demo_A.fq']);
+  assert.equal(subset.abundanceClustering.applied,false);
+  assert.equal(await consensus.evaluate(async()=>{
+    const {files}=window.getConsensus.result;
+    return await files.get('all.cnt.seq.qual.txt').text()===await files.get('all.cnt.seq.qual.clust.txt').text();
+  }),true,'One sample has the same raw and clustered counts');
   console.log('PASS selected subset, no automatic run, in-memory FASTQ transfer, tab retention, active input guard');
   await page.locator('#select-all').click();await page.locator('#transfer-selected').click();
   await consensus.waitForFunction(()=>window.napConsensus.inputs.length===2 && !window.getConsensus.result);
@@ -266,17 +271,18 @@ try {
   assert.deepEqual(complete.rows.map(row=>row.seq).sort(),expected.samples.map(sample=>sample.sequence).sort());
   assert.equal(complete.manifest.concurrency.samplePeak,2);assert.equal(complete.manifest.concurrency.requested,cores);assert.equal(complete.manifest.concurrency.parallelMode,'auto');
   const txtEvent=page.waitForEvent('download');await consensus.locator('#txt-download').click();
-  const txtDownload=await txtEvent;assert.equal(txtDownload.suggestedFilename(),'all.cnt.seq.qual.txt');
-  const txtPath=path.join(output,'all.cnt.seq.qual.txt');await txtDownload.saveAs(txtPath);
-  const table=await consensus.evaluate(async()=>({blob:await window.getConsensus.result.files.get('all.cnt.seq.qual.txt').text(),handoff:await window.napConsensus.exportTable().file.text()}));
+  const txtDownload=await txtEvent;assert.equal(txtDownload.suggestedFilename(),'all.cnt.seq.qual.clust.txt');
+  const txtPath=path.join(output,'all.cnt.seq.qual.clust.txt');await txtDownload.saveAs(txtPath);
+  const table=await consensus.evaluate(async()=>({blob:await window.getConsensus.result.files.get('all.cnt.seq.qual.clust.txt').text(),handoff:await window.napConsensus.exportTable().file.text()}));
   assert.equal(await readFile(txtPath,'utf8'),table.blob);assert.equal(table.blob,table.handoff);
   console.log('PASS dedicated TXT download matches the exact rRNA annotation handoff');
   assert.equal(complete.manifest.nap.split.summary.totalReads,12);
   const archiveEvent=page.waitForEvent('download');await consensus.locator('#zip').click();
   const archiveDownload=await archiveEvent;await archiveDownload.saveAs(path.join(output,'nap-consensus.zip'));
   const archive=unzipSync(await readFile(path.join(output,'nap-consensus.zip')));
-  assert.equal(strFromU8(archive['all.cnt.seq.qual.txt']),await readFile(txtPath,'utf8'));
-  assert.ok(archive['output-consensus.fasta']);assert.ok(archive['all.cnt.seq.qual.xlsx']);assert.ok(archive['output-consensus-viewer.html']);assert.ok(archive['get-consensus-results.html']);
+  assert.equal(strFromU8(archive['all.cnt.seq.qual.clust.txt']),await readFile(txtPath,'utf8'));
+  assert.ok(archive['all.cnt.seq.qual.txt']);assert.ok(archive['all.cnt.seq.qual.decisions.tsv']);
+  assert.ok(archive['output-consensus.fasta']);assert.ok(archive['all.cnt.seq.qual.clust.xlsx']);assert.ok(archive['output-consensus-viewer.html']);assert.ok(archive['get-consensus-results.html']);
   await checkSavedPage('get-consensus',strFromU8(archive['get-consensus-results.html']),archive,'consensus');
   console.log('PASS saved consensus results HTML: offline counts, run options, sequence selection/zoom, alignments and valid local output links');
   const manifest=JSON.parse(strFromU8(archive['run.json']));assert.equal(manifest.nap.selectedFiles.length,2);
@@ -363,6 +369,29 @@ try {
   assert.equal(await split.locator('.quality-coverage').textContent(),'ヘッダーに有効な品質情報なし');
   await split.locator('.sample-results-scroll').screenshot({path:path.join(output,'nap-split-no-quality.png')});
   console.log('PASS no quality graph when headers have no quality annotations, regardless of FASTQ base quality characters');
+  await page.getByRole('tab',{name:/get-consensus/}).click();
+  await consensus.evaluate(sequence=>{
+    const alternative=[...sequence].map((base,index)=>index%20===0 ? 'TGCA'['ACGT'.indexOf(base)] : base).join('');
+    const inputs=[1,2].map(sample=>new File([[sequence,alternative].map((seq,variant)=>Array.from({length:variant ? 4 : 6},(_,read)=>`@test_${sample}_${variant}_${read}\n${seq}\n+\n${'I'.repeat(seq.length)}\n`).join('')).join('')],`pattern_${sample}.fq`));
+    window.napConsensus.setFiles(inputs);
+    document.querySelector('input[name=haplotypes]').checked=false;
+  },expected.samples[0].sequence);
+  await consensus.locator('#start').click();
+  await consensus.waitForFunction(()=>!window.napConsensus.busy && !!window.napConsensus.result);
+  const merged=await consensus.evaluate(async()=>{
+    const {rows,files,manifest}=window.napConsensus.result;
+    const handoff=window.napConsensus.exportTable().file;
+    return {rows,summary:manifest.abundanceClustering,raw:await files.get('all.cnt.seq.qual.txt').text(),decisions:await files.get('all.cnt.seq.qual.decisions.tsv').text(),handoff:await handoff.text(),name:handoff.name,excel:[...new Uint8Array(await files.get('all.cnt.seq.qual.clust.xlsx').arrayBuffer())]};
+  });
+  assert.deepEqual(merged.summary,{applied:true,inputRows:2,clusters:1,mergedRows:1,exactTests:1,simulatedTests:0});
+  assert.deepEqual(merged.rows.map(row=>row.counts),[[10,10]]);
+  assert.deepEqual(merged.raw.trimEnd().split('\n').slice(1).map(line=>line.split('\t').slice(-2)),[['6','6'],['4','4']]);
+  assert.match(merged.decisions,/\texact\tNA\t0\.01\tmerge\n/);
+  assert.equal(merged.name,'all.cnt.seq.qual.clust.txt');
+  assert.match(merged.handoff,/\t10\t10\n$/);
+  assert.match(strFromU8(unzipSync(Uint8Array.from(merged.excel))['xl/worksheets/sheet1.xml']),/<c r="D2"><v>10<\/v><\/c><c r="E2"><v>10<\/v><\/c>/);
+  assert.match(await consensus.locator('#clustering-summary').textContent(),/2 → 1/);
+  console.log('PASS abundance clustering merges related sequences with matching profiles in the WASM pipeline, including Excel and annotation handoff');
   assert.deepEqual(errors,[]);
   assert.deepEqual(httpErrors,[],'All application and WASM resources must load');
   assert.ok(requests.every(request=>(request.url.startsWith(base+'/') || request.url.startsWith('blob:')) && request.method==='GET'),'Input data never leaves the browser or uses upload requests');

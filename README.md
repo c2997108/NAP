@@ -19,7 +19,7 @@ https://www.biorxiv.org/content/10.64898/2026.09.08.750005v1
 4. サンプル別 FASTQ を、サンプル名・最低リード数・平均リード長の下限／上限で絞り込みます。サンプル名・リード数・平均長・サイズによる昇順／降順の並び替えもできます。表示中のチェック済みファイルだけが、その表示順で「選択したFASTQをget-consensusに渡す」の対象になります。平均長はプライマー除去後の長さで、境界値も含みます。条件を変えても各ファイルのチェック状態は保持され、「表示中をすべて選択」「選択を解除」「絞り込み・並び替えをリセット」を使えます。
 5. get-consensus の入力一覧と解析条件を確認し、「解析を開始」を押します。
 6. コンセンサス、サンプル別集計、アラインメントを確認し、ZIP / FASTA / FASTQ / Excel / HTML ビューアーを保存します。
-7. 「結果をrRNA annotationへ」を押すと、`all.cnt.seq.qual.txt` が分類タブに渡されます。参照DBと条件を確認して「分類解析を開始」を押します。
+7. 「結果をrRNA annotationへ」を押すと、統合後の `all.cnt.seq.qual.clust.txt` が分類タブに渡されます。参照DBと条件を確認して「分類解析を開始」を押します。
 
 受け渡しでは FASTQ の配列、品質値、ヘッダーをそのまま保持し、ファイルの保存・再選択は不要です。受け渡しだけでは解析を開始せず、解析条件も変更しません。保存済み FASTQ を get-consensus の入力欄から直接読み込むこともできます。1 FASTQ を 1 サンプルとして扱います。
 
@@ -42,7 +42,7 @@ PCの空きRAM・ブラウザー全体の使用量・追加で確保できる正
 
 ## rRNA annotation
 
-PortablePipelineの [annotation~rRNA-for-metabarcoding](https://github.com/c2997108/OpenPortablePipeline/blob/5c98917ecd94f807670e0537c8a63c5a0a048924/PortablePipeline/scripts/annotation~rRNA-for-metabarcoding) と、その呼び出し先のmetagenomeスクリプトを移植しています。get-consensusの入力配列・品質・カウントを保持し、`lca`、`top.taxpath`、`align.len`、`identity` を追加します。保存済みの `all.cnt.seq.qual.txt` を直接読み込むこともできます。
+PortablePipelineの [annotation~rRNA-for-metabarcoding](https://github.com/c2997108/OpenPortablePipeline/blob/5c98917ecd94f807670e0537c8a63c5a0a048924/PortablePipeline/scripts/annotation~rRNA-for-metabarcoding) と、その呼び出し先のmetagenomeスクリプトを移植しています。get-consensusの入力配列・品質・カウントを保持し、`lca`、`top.taxpath`、`align.len`、`identity` を追加します。保存済みの `all.cnt.seq.qual.clust.txt` と `all.cnt.seq.qual.txt` を直接読み込むこともできます。
 
 既定のBLAST条件はmegablast、フィルターはbitscore 100以上・一致率90%以上・クエリー座標のアラインメント長100 bp以上・被覆率0%以上です。最初に条件を満たしたヒットのスコアに対する比率（既定値1）でLCA対象を選びます。内部コントロールは元スクリプトの配列を使用し、一致率80%以上・アラインメント長60 bp以上なら `internal_control` に上書きします。内部コントロール欄を空にするとこの検索を省略します。
 
@@ -240,7 +240,9 @@ Qスコアはトリミング前の元リードの情報です。同じ元リー�
 
 ## get-consensus の条件と出力
 
-品質ビンによる VSEARCH クラスタリング → MAFFT コンセンサス → VSEARCH 再統合 → minimap2 / samtools / VarScan の変異判定とハプロタイプ生成 → 全サンプルの CD-HIT 統合 → BLAST 割当・集計を行います。
+品質ビンによる VSEARCH クラスタリング → MAFFT コンセンサス → VSEARCH 再統合 → minimap2 / samtools / VarScan の変異判定とハプロタイプ生成 → 全サンプルの CD-HIT 統合 → BLAST 割当・集計 → 出現パターンによる統合を行います。
+
+2 サンプル以上のとき、合計リード数が最も多い未統合の行を代表に選び、候補と比較します。全長アラインメントの同一率が 90% 以上で、サンプル別リード数の Fisher–Freeman–Halton 検定の p 値が 0.01 以上なら統合します。代表の配列・品質を使い、サンプルごとの元のカウントを合算します。小数カウントは検定用にサンプル内で整数化します。ブラウザー内の正確計算で列挙上限に達した場合は、固定シードで 100 万回のモンテカルロ法を使います。閾値は「出現パターンによる統合の条件」で変更できます。1 サンプルの場合は元の集計表を使用します。[PortablePipeline の実装](https://github.com/c2997108/PortablePipeline/commit/073e035162c1722c3e35df71097bed752ca2e532)
 
 初期値は最小 3 リード、コンセンサスに使う最大 30 リード、ハプロタイプの最小深度 30、初回同一率 0.97、2 回目 0.99、全サンプル統合 1です。同時処理するサンプル数はCPUの論理コア数から自動設定します。手動で1以上の整数を指定することもできます。初期の鎖方向は元スクリプトと同じ順方向です。受け渡しでこれらの値は変更しません。
 
@@ -265,13 +267,14 @@ WASMのメモリー確保が失敗した場合は、同時処理上限を半分�
 | `output-consensus.fastq` / `.fasta` | クラスターとハプロタイプのコンセンサス |
 | `output-all-clusters.max.uc.fasta` / `.mafft` | 全サンプル統合後の代表配列・整列 |
 | `all.cnt.txt` / `.seq.txt` / `.seq.qual.txt` | サンプル別割当数・配列・品質 |
-| `all.cnt.seq.qual.xlsx` | Excel 集計表 |
+| `all.cnt.seq.qual.clust.txt` / `.clust.xlsx` | 出現パターンによる統合後の集計表と Excel |
+| `all.cnt.seq.qual.decisions.tsv` | 2 サンプル以上での各比較の配列同一率・p 値・統合判定 |
 | `get-consensus-results.html` | 結果表・サンプル別の結果・実行条件・ログ・アラインメントを含む、単独で開ける結果ページ |
 | `output-consensus-viewer.html` | 単独で開けるアラインメントビューアー |
 | `work/` / `work-blast/` | 中間結果、BAM / BAI / FAI、VCF、検索結果 |
 | `run.json` / `pipeline.log` | 条件・バージョン・ログ |
 
-結果の上部にある「all.cnt.seq.qual.txt を保存」で、rRNA annotationへ渡す入力表を単体でダウンロードできます。ZIP内の同名ファイルと、タブ間の受け渡しで使用する内容は同一です。
+結果の上部にある「all.cnt.seq.qual.clust.txt を保存」で、rRNA annotationへ渡す入力表を単体でダウンロードできます。ZIP内の同名ファイルと、タブ間の受け渡しで使用する内容は同一です。
 
 split-reads から渡した場合、コンセンサス側の `run.json` の `nap` に、選択ファイル名と分割側の条件・入力名・集計を記録します。ディスクから直接選択したファイルには、この分割履歴を付けません。
 

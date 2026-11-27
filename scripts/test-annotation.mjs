@@ -62,7 +62,7 @@ try {
   await page.getByRole('tab',{name:/get-consensus/}).click();
   await consensus.evaluate(samples=>window.napConsensus.setFiles(samples.map((sample,index)=>new File([Array.from({length:6},(_,read)=>`@test_${index}_${read}\n${sample.sequence}\n+\n${'I'.repeat(sample.sequence.length)}\n`).join('')],`sample_${index}.fq`))),demo.samples);
   await consensus.locator('#start').click();await consensus.waitForFunction(()=>!window.napConsensus.busy && window.napConsensus.result);
-  const original=await consensus.evaluate(()=>window.napConsensus.result.files.get('all.cnt.seq.qual.txt').text());
+  const original=await consensus.evaluate(()=>window.napConsensus.result.files.get('all.cnt.seq.qual.clust.txt').text());
   assert.equal(await consensus.locator('#open-annotation').isDisabled(),false);
   await consensus.locator('#open-annotation').click();
   assert.equal(await page.getByRole('tab',{name:/rRNA annotation/}).getAttribute('aria-selected'),'true');

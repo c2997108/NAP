@@ -10,7 +10,8 @@ import { fileParallelPlan } from '../../shared/parallel-settings.mjs';
 import { resultBytes } from '../../shared/result-memory.mjs';
 import { toolScope } from './tool-scope.mjs';
 import { isMemoryAllocationError } from './memory.mjs';
-export const defaults={firstIdentity:.97,minReads:3,maxReads:30,secondIdentity:.99,allIdentity:1,blastIdentity:.9,minBitscore:200,minDepth:30,batchSize:300,parallelMode:'auto',parallelSamples:8,strand:'plus',adjustDirection:false,haplotypes:true};
+import { clusterAbundance, RAW_COUNT_TABLE, CLUSTERED_COUNT_TABLE, CLUSTER_DECISIONS } from './abundance-clustering.mjs';
+export const defaults={firstIdentity:.97,minReads:3,maxReads:30,secondIdentity:.99,allIdentity:1,blastIdentity:.9,minBitscore:200,minDepth:30,batchSize:300,abundanceMinIdentity:90,abundanceMinPValue:.01,parallelMode:'auto',parallelSamples:8,strand:'plus',adjustDirection:false,haplotypes:true};
 export function validateOptions(options={}) {
   const o={...defaults,...options};
   if(options.parallelMode===undefined && options.parallelSamples!==undefined)o.parallelMode='manual';
@@ -20,6 +21,8 @@ export function validateOptions(options={}) {
   for(const key of ['minReads','maxReads','minDepth','batchSize','parallelSamples']) if(!Number.isSafeInteger(o[key]) || o[key]<1) throw new Error(`${key}: 正の整数にしてください。`);
   if(o.maxReads>=20000) throw new Error('MAFFT に用いるリード数は 20000 未満にしてください。');
   if(!Number.isFinite(o.minBitscore) || o.minBitscore<0) throw new Error('Bitscore は 0 以上にしてください。');
+  if(!Number.isFinite(o.abundanceMinIdentity) || o.abundanceMinIdentity<0 || o.abundanceMinIdentity>100) throw new Error('統合する配列の最小同一率は 0〜100% にしてください。');
+  if(!Number.isFinite(o.abundanceMinPValue) || o.abundanceMinPValue<=0 || o.abundanceMinPValue>=1) throw new Error('統合する p 値の下限は 0 より大きく 1 未満にしてください。');
   if(!['plus','both'].includes(o.strand)) throw new Error('strand が不正です。');
   return o;
 }
@@ -260,14 +263,30 @@ export class ConsensusPipeline {
       for(const [id,count] of result.counts) totals.set(id,(totals.get(id)||0)+count);
     }
     const names=samples.map(s=>s.name).sort(compare);
-    const rows=[...totals].sort((a,b)=>b[1]-a[1] || compare(a[0],b[0])).map(([id,total])=>({id,total,seq:allMap.get(id).seq,qual:allMap.get(id).qual,counts:names.map(name=>sampleCounts.get(name).get(id)||0)}));
-    save('all.cnt.txt','id\t'+names.join('\t')+'\n'+rows.map(r=>[r.id,...r.counts].join('\t')+'\n').join(''));
-    save('all.cnt.seq.txt','id\tseq\t'+names.join('\t')+'\n'+rows.map(r=>[r.id,r.seq,...r.counts].join('\t')+'\n').join(''));
-    save('all.cnt.seq.qual.txt','id\tseq\tqual\t'+names.join('\t')+'\n'+rows.map(r=>[r.id,r.seq,r.qual,...r.counts].join('\t')+'\n').join(''));
+    const rawRows=[...totals].sort((a,b)=>b[1]-a[1] || compare(a[0],b[0])).map(([id,total])=>({id,total,seq:allMap.get(id).seq,qual:allMap.get(id).qual,counts:names.map(name=>sampleCounts.get(name).get(id)||0)}));
+    save('all.cnt.txt','id\t'+names.join('\t')+'\n'+rawRows.map(r=>[r.id,...r.counts].join('\t')+'\n').join(''));
+    save('all.cnt.seq.txt','id\tseq\t'+names.join('\t')+'\n'+rawRows.map(r=>[r.id,r.seq,...r.counts].join('\t')+'\n').join(''));
+    const countTable=rows=>'id\tseq\tqual\t'+names.join('\t')+'\n'+rows.map(r=>[r.id,r.seq,r.qual,...r.counts].join('\t')+'\n').join('');
+    save(RAW_COUNT_TABLE,countTable(rawRows));
+    const onClusterProgress=(completed,total)=>{
+      tracker.setClustering(total ? completed/total : 1);
+      emit(`出現パターンで統合 · ${completed}/${total} 配列の判定を完了`);
+    };
+    if(names.length>1)onClusterProgress(0,rawRows.length);
+    const {rows,summary:abundanceClustering,decisions}=await clusterAbundance(rawRows,names.length,{
+      minIdentity:o.abundanceMinIdentity,alpha:o.abundanceMinPValue,signal,onProgress:onClusterProgress,
+    });
+    if(abundanceClustering.applied) {
+      save(CLUSTERED_COUNT_TABLE,countTable(rows));
+      files.set(CLUSTER_DECISIONS,decisions);
+      onClusterProgress(rawRows.length,rawRows.length);
+      emit(`出現パターンで統合: ${rawRows.length} → ${rows.length} 配列（正確検定 ${abundanceClustering.exactTests} 件、モンテカルロ法 ${abundanceClustering.simulatedTests} 件）`);
+    } else files.set(CLUSTERED_COUNT_TABLE,files.get(RAW_COUNT_TABLE));
     concurrency.effectiveLimit=Math.min(budget.limit,inputFiles.length);concurrency.memoryRetries=budget.memoryRetries;
-    const manifest={started,finished:new Date().toISOString(),options:o,concurrency,samples,commands,consensuses:entries.length,representatives:representatives.length,consensusTiedColumns:ties,warnings,
+    const manifest={started,finished:new Date().toISOString(),options:o,concurrency,samples,commands,consensuses:entries.length,representatives:representatives.length,abundanceClustering,consensusTiedColumns:ties,warnings,
       versions:{mafft:'7.525',vsearch:'2.29.3','cd-hit':'4.8.1',minimap2:'2.28',samtools:'1.17',htslib:'1.17',varscan:'2.4.6 JavaScript port',blastn:'2.16.0+'},
       upstream:'https://github.com/c2997108/OpenPortablePipeline/blob/53c159aeedff6038f0fe5ab032bdd4f064067483/PortablePipeline/scripts/nanopore~get-consensus',
+      abundanceClusteringUpstream:'https://github.com/c2997108/PortablePipeline/commit/073e035162c1722c3e35df71097bed752ca2e532',
       compatibilityNotes:['SNP and INDEL records are merged; upstream shell incorrectly counts VCF headers and drops INDELs.','Tied consensus bases use lexical order; upstream uses unseeded random.choice.','Equal-count representatives and read ordering use deterministic lexical order.','Legacy singleton clusters are accepted when minReads=1.','One compute thread per tool; browser memory limit is 2 GiB per WASM instance.','Consensus FASTQ qualities encode column agreement, not Phred quality.','CD-HIT (amino acid command) is retained as in the original pipeline.']};
     save('run.json',JSON.stringify(manifest,null,2));save('pipeline.log',logs.join('\n'));
     emit(`完了: ${entries.length} コンセンサス / ${representatives.length} 代表配列`);

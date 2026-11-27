@@ -5,7 +5,8 @@ import { resultBytes, retainedResultBytes } from '../../shared/result-memory.mjs
 import { outputBlobs } from '../../shared/output-blob.mjs';
 import { workbook } from './workbook.mjs';
 import { alignmentViewer,viewerHtml } from './viewer.mjs';
-import { CONSENSUS_RESULT_PAGE,consensusResultPage } from './result-page.mjs';
+import { CONSENSUS_RESULT_PAGE,consensusResultPage,clusteringSummary } from './result-page.mjs';
+import { RAW_COUNT_TABLE, CLUSTERED_COUNT_TABLE, CLUSTERED_WORKBOOK, CLUSTER_DECISIONS } from './abundance-clustering.mjs';
 const $=s=>document.querySelector(s),form=$('#options');
 bindCpuParallelism({mode:$('#parallel-mode'),input:form.elements.parallelSamples,hint:$('#parallel-hint'),manualDefault:defaults.parallelSamples});
 let selected=[],worker,result,busy=false,timer,started,viewer,history=[],xlsxUrl,txtUrl;
@@ -53,7 +54,10 @@ function fail(error) {
 function download(name,blob) {const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 function options() {
   const data=new FormData(form),out={};
-  for(const [key,value] of Object.entries(defaults)) out[key]=typeof value==='boolean'?data.has(key):typeof value==='number'?Number(data.get(key)):data.get(key);
+  for(const [key,value] of Object.entries(defaults)) {
+    const field=data.get(key);
+    out[key]=typeof value==='boolean'?data.has(key):typeof value==='number'?(field ? Number(field) : NaN):field;
+  }
   return validateOptions(out);
 }
 async function finish(data,token,provenance) {
@@ -63,16 +67,17 @@ async function finish(data,token,provenance) {
   if(token!==generation)return;
   if(provenance) {data.manifest.nap=provenance;data.files.set('run.json',new Blob([JSON.stringify(data.manifest,null,2)]));}
   result=data;$('#results').hidden=false;
-  result.files.set('all.cnt.seq.qual.xlsx',excel);
+  result.files.set(CLUSTERED_WORKBOOK,excel);
   if(txtUrl) URL.revokeObjectURL(txtUrl);
-  txtUrl=URL.createObjectURL(result.files.get('all.cnt.seq.qual.txt'));
+  txtUrl=URL.createObjectURL(result.files.get(CLUSTERED_COUNT_TABLE));
   $('#txt-download').href=txtUrl;$('#txt-download').hidden=false;
   if(xlsxUrl) URL.revokeObjectURL(xlsxUrl);
-  xlsxUrl=URL.createObjectURL(result.files.get('all.cnt.seq.qual.xlsx'));
+  xlsxUrl=URL.createObjectURL(result.files.get(CLUSTERED_WORKBOOK));
   $('#xlsx-download').href=xlsxUrl;$('#xlsx-download').hidden=false;
   const alignments=[{id:'全代表配列',alignment:result.alignment},...result.entries.map(r=>({id:r.id,alignment:r.alignment}))];
   result.files.set('output-consensus-viewer.html',new Blob([viewerHtml(alignments)],{type:'text/html'}));
   $('#metrics').textContent=`${result.samples.length} サンプル　/　${result.manifest.consensuses} コンセンサス　/　${result.manifest.representatives} 代表配列`;
+  $('#clustering-summary').textContent=clusteringSummary(result.manifest.abundanceClustering);
   $('#warnings').textContent=result.manifest.warnings.join('\n');
   const table=$('#counts');table.replaceChildren();
   const head=document.createElement('tr');for(const label of ['代表配列','長さ',...result.names,'合計']) {const th=document.createElement('th');th.textContent=label;head.append(th);} const thead=document.createElement('thead');thead.append(head);table.append(thead);
@@ -86,7 +91,8 @@ async function finish(data,token,provenance) {
   viewer?.dispose();viewer=alignmentViewer($('#alignment'),alignments);
   result.files.set(CONSENSUS_RESULT_PAGE,new Blob([consensusResultPage(result,savedLog)],{type:'text/html;charset=utf-8'}));
   $('#outputs').replaceChildren();
-  for(const name of ['output-consensus.fastq','output-consensus.fasta','output-all-clusters.max.uc.fasta','all.cnt.txt','all.cnt.seq.qual.txt','all.cnt.seq.qual.xlsx',CONSENSUS_RESULT_PAGE,'output-consensus-viewer.html','run.json','pipeline.log']) {
+  for(const name of ['output-consensus.fastq','output-consensus.fasta','output-all-clusters.max.uc.fasta','all.cnt.txt',RAW_COUNT_TABLE,CLUSTERED_COUNT_TABLE,CLUSTERED_WORKBOOK,CLUSTER_DECISIONS,CONSENSUS_RESULT_PAGE,'output-consensus-viewer.html','run.json','pipeline.log']) {
+    if(!result.files.has(name))continue;
     const b=document.createElement('button');b.className='file-button';b.textContent=name;b.onclick=()=>download(name,result.files.get(name));$('#outputs').append(b);
   }
   $('#consensus-progress').value=1;$('#consensus-progress-value').textContent='100% · 完了';$('#consensus-progress').setAttribute('aria-valuetext','100% · 完了');
@@ -149,10 +155,10 @@ $('#zip').onclick=async()=>{
 if(!crossOriginIsolated) {status('解析環境の準備が完了していません。HTTPS または npm start でNAPを開き、ページを再読み込みしてください。');$('#status').classList.add('error');}
 filesChanged();window.getConsensus={get result(){return result;},get busy(){return busy;},
   get inputs(){return selected.slice();},
-  get state(){return {busy,revision:generation,resultBytes:resultBytes(result?.files),files:selected.map(file=>({name:file.name,size:file.size})),provenance:inputProvenance,table:result?.files.has('all.cnt.seq.qual.txt')?{name:'all.cnt.seq.qual.txt',size:result.files.get('all.cnt.seq.qual.txt').size,representatives:result.rows.length,samples:result.names.length}:null};},
+  get state(){return {busy,revision:generation,resultBytes:resultBytes(result?.files),files:selected.map(file=>({name:file.name,size:file.size})),provenance:inputProvenance,table:result?.files.has(CLUSTERED_COUNT_TABLE)?{name:CLUSTERED_COUNT_TABLE,size:result.files.get(CLUSTERED_COUNT_TABLE).size,representatives:result.rows.length,samples:result.names.length}:null};},
   exportTable(revision=generation){
     if(busy || !result || revision!==generation)throw Error('get-consensusの結果が更新されたか、解析中です。完了した結果を選び直してください。');
-    return {file:new File([result.files.get('all.cnt.seq.qual.txt')],'all.cnt.seq.qual.txt',{type:'text/plain'}),provenance:{application:'NAP',stage:'get-consensus',manifest:structuredClone(result.manifest)}};
+    return {file:new File([result.files.get(CLUSTERED_COUNT_TABLE)],CLUSTERED_COUNT_TABLE,{type:'text/plain'}),provenance:{application:'NAP',stage:'get-consensus',manifest:structuredClone(result.manifest)}};
   },
   setFiles(files,provenance=null){chooseFiles(files,provenance);$('#files').value='';return selected.map(file=>file.name);},
 };
