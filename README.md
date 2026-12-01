@@ -1,6 +1,6 @@
 # NAP — Nanopore Amplicon Pipeline
 
-Nanopore アンプリコンの FASTQ 分割、コンセンサス生成、参照データベースによる分類を、ブラウザ内で実行するアプリです。`split-reads`、`get-consensus`、`rRNA annotation` を別タブにまとめ、メモリー内で次の解析へ渡せます。
+Nanopore アンプリコンの FASTQ 分割、コンセンサス生成、参照データベースによる分類、和名・大分類の付与を、ブラウザ内で実行するアプリです。`split-reads`、`get-consensus`、`rRNA annotation`、和名・大分類の4タブで処理し、最終結果をExcelで保存できます。
 
 公開WEBページ： https://c2997108.github.io/NAP/
 
@@ -11,7 +11,7 @@ Nanopore アンプリコンの FASTQ 分割、コンセンサス生成、参照�
 アルゴリズムは以下の論文で説明。
 https://www.biorxiv.org/content/10.64898/2026.09.08.750005v1
 
-## 分割からコンセンサスまで
+## 分割からExcel出力まで
 
 1. **split-reads** タブで FASTQ / FQ / gzip（複数可）を選びます。プライマー・サンプルは `primer.fa` と `sample.txt` を選ぶか、「表で作成・編集」で入力します。
 2. 条件を確認して「FASTQ を分割する」を押します。FASTQ ファイル単位で並列に処理します。
@@ -20,6 +20,8 @@ https://www.biorxiv.org/content/10.64898/2026.09.08.750005v1
 5. get-consensus の入力一覧と解析条件を確認し、「解析を開始」を押します。
 6. コンセンサス、サンプル別集計、アラインメントを確認し、ZIP / FASTA / FASTQ / Excel / HTML ビューアーを保存します。
 7. 「結果をrRNA annotationへ」を押すと、統合後の `all.cnt.seq.qual.clust.txt` が分類タブに渡されます。参照DBと条件を確認して「分類解析を開始」を押します。
+8. 完了後に **「結果を和名・大分類へ」** を押すと、分類グループ別集計表 `all.cnt.seq.qual.tax.sp.txt` がステップ4に渡されます。
+9. **「和名・大分類を付与」** を実行し、**「Excelを保存（.xlsx）」** を押します。分類パス、配列、品質、サンプル別カウント、和名、大分類、採用階級、出典を1つの表で確認できます。
 
 受け渡しでは FASTQ の配列、品質値、ヘッダーをそのまま保持し、ファイルの保存・再選択は不要です。受け渡しだけでは解析を開始せず、解析条件も変更しません。保存済み FASTQ を get-consensus の入力欄から直接読み込むこともできます。1 FASTQ を 1 サンプルとして扱います。
 
@@ -55,6 +57,36 @@ PortablePipelineの [annotation~rRNA-for-metabarcoding](https://github.com/c2997
 - **準備済みのローカル統合DB**: ローカルサーバーでは `data/annotation/`、GitHub Pagesでは同梱した `docs/annotation/database/` を自動で読み込みます。公開ページではファイル選択が不要です。
 - **参照DBフォルダーを選択**: `manifest.json` と分割したDBファイルを含むフォルダーを選びます。ファイルはブラウザ内で読み込みます。
 - **参照FASTA + 分類対応表**: FASTA（gzip可）と、`参照ID TAB 分類パス` の2列の `.path` / TSV（gzip可）を指定します。分類階層は `;` で区切ります。大きいFASTAは分割してBLAST DBを作り、順次検索します。「分類デモ」は合成配列・架空のDemo分類による動作確認用です。
+
+### 分類結果への和名付与
+
+新しい分類解析では、LCAと最上位ヒットの分類パスをそれぞれ同梱辞書と照合します。和名を **種 → 属 → 科 → 目** の順で探し、和名と採用階級を分類画面と保存用HTMLに表示します。配列別の `annotations.ja.tsv` と分類グループ別Excelには、照合先の学名・階級・出典・判定も記録します。元スクリプト互換の分類TSVも保存できます。
+
+大分類はLCAと最上位ヒットの分類パスから別々に判定し、画面・HTML・TSV・Excelに表示します。TSV・Excelの列名は `lca.group` と `top.taxpath.group` です。和名が決まらなくても分かる範囲の大分類を付けます。学名だけが入力された場合も、辞書の分類情報から大分類が一意に分かれば表示します。分類パスが上位だけの場合は「脊椎動物」「節足動物」「軟体動物」などを使い、分類なしや判定できない行は空欄にします。
+
+| 対象 | 大分類のラベル |
+| --- | --- |
+| 脊索動物 | 哺乳類、鳥類、爬虫類、爬虫類・鳥類、両生類、魚類、脊椎動物、脊索動物 |
+| 節足動物 | 昆虫、甲殻類、クモ形類、多足類、六脚類、鋏角類、節足動物 |
+| 軟体動物 | 頭足類、二枚貝類、腹足類、軟体動物 |
+| そのほかの動物 | 刺胞動物、有櫛動物、棘皮動物、環形動物、線形動物、扁形動物、海綿動物、外肛動物、輪形動物、緩歩動物、動物 |
+| 植物・藻類 | 陸上植物、緑藻類、紅藻類、褐藻類、珪藻類、植物 |
+| 微生物など | 菌類、原生生物、細菌、古細菌、ウイルス |
+| オルガネラ | 葉緑体、ミトコンドリア |
+
+ステップ4 **「和名・大分類」** から保存済みの結果も読み込めます。`annotations.tsv`、`all.cnt.seq.qual.tax.txt`、`all.cnt.seq.qual.tax.sp.txt`、`all.cnt.seq.qual.nt.sp.txt` のほか、`taxonomy_path` 列を持つUTF-8 TSVに対応します。分類パスを1行ずつ貼り付けることもできます。元の列に照合結果を加えたExcelまたはUTF-8 BOM付きTSVを保存できます。サンプル別カウント、`nt.identity`、`nt.coverage` はExcelで数値として使えます。照合とファイル作成はブラウザ内で行います。
+
+ステップ4の **「サンプルデータを読み込む」** から、ファイルを用意せずに和名・大分類の付与とExcel保存を試せます。同梱の `sample-nt.tsv` は、提供されたNT分類結果からチチブやヒトを含む6つの分類グループと3サンプル列を抜粋したものです。分類パス、NTの一致率・カバレッジ、カウントを収録し、IDとサンプル名を置き換え、配列と品質にはダミー値を使っています。
+
+同じ階級では、学会・博物館のチェックリスト、環境省レッドリスト、読み込んだ補足TSVを先に照合します。その階級に候補がなければ、Catalogue of Life XR 2026-11-20版の日本語名を学名・階級・上位分類が一致する場合に採用します。種の照合には属より上の分類との一致も必要です。候補が競合した階級は飛ばし、目まで一意な候補がなければ空欄にします。末尾が未掲載の亜種・変種・系統などの場合は、分類パス上の属・科・目を照合します。菌類・地衣類の基本辞書は、分類パスに `Fungi` があるときに使用します。[辞書の出典とライセンス](THIRD_PARTY_NOTICES.md#japanese-taxon-names)
+
+追加辞書は和名付与ページからUTF-8 TSVで読み込めます。見出しは `rank`、`scientific_name`、`japanese_name`、`lineage`、`source` です。階級は `species`、`genus`、`family`、`order` を使います。`lineage` には `k__Animalia;p__Chordata;o__Beloniformes;f__Adrianichthyidae;g__Oryzias` のように祖先を記入すると、同名の別分類群を区別できます。出典が同じ階級の異名としている場合は、任意列 `accepted_name` に採用学名を記入できます。
+
+和名付与ページで [DBCLS／TogoDBの公開CSV](https://togodb.org/release/species_names_latin_vs_japanese.csv) を選ぶと、種の和名が決まらなかった分類パスに対して、末尾の学名で一致した候補と文献を確認できます。候補は `dbcls.review_candidates` と `dbcls.sources` の列に出力します。DBCLSの照合もブラウザ内で処理します。
+
+判定欄の `matched` は末尾の分類との一致、`fallback` は上位階級の採用、`ambiguous` は候補の競合、`unmatched` は照合先なし、`not_applicable` は分類なし・内部コントロールなどです。
+
+辞書を再生成する場合は Python 3 を使います。基本辞書は openpyxl を入れて `python scripts/prepare-japanese-names.py`、XR補足辞書は PyYAML を入れて `python scripts/prepare-japanese-names-col.py` を実行します。XRの配布ZIPが手元にある場合は `--archive` で指定できます。
 
 ## 起動
 
@@ -120,6 +152,7 @@ npm run check:package
 | `annotation-results.html` | 単独で開ける分類結果・集計表・実行条件のページ |
 | `blast.tsv` / `blast.filtered.tsv` | 全DBで上位500参照配列までのヒット / フィルター後のヒット |
 | `internalcontrol.blast.tsv` / `annotations.tsv` | 内部コントロールの検索結果 / 配列別分類情報 |
+| `annotations.ja.tsv` | LCA・最上位ヒットの大分類、和名、採用階級、照合先の学名、出典、判定 |
 | `all.cnt.seq.qual.txt` / `queries.fasta` | 解析に使用した入力表 / 検索配列 |
 | `run.json` / `pipeline.log` | 条件・参照DBの出所・実行記録 |
 
@@ -345,13 +378,14 @@ Edge では `$env:BROWSER_CHANNEL='msedge'; npm test`。Playwright Chromium を�
 ```text
 NAP (Nanopore Amplicon Pipeline)/
 ├── public/
-│   ├── index.html, nap.mjs, nap.css  # 3 タブと解析結果の受け渡し
+│   ├── index.html, nap.mjs, nap.css  # 4 タブと解析結果の受け渡し
 │   ├── bootstrap.mjs, isolation.mjs # 解析環境の準備と初回起動制御
 │   ├── coi-serviceworker.js         # ヘッダーなしの配信向け補助
 │   ├── split-reads/                 # 分割アプリと Worker
 │   ├── get-consensus/               # コンセンサスアプリと WASM
 │   │   └── sources/                 # WASM の対応ソースアーカイブ
 │   ├── annotation/                  # BLASTによる分類・LCAと集計
+│   │   └── names/                   # 和名・大分類の付与とExcel出力
 │   ├── shared/wasm/                 # 両アプリ共通の NCBI BLAST
 │   └── examples/                    # 合成入力のみ
 ├── docs/                            # GitHub Pages公開一式と参考資料

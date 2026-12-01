@@ -3,6 +3,8 @@ import { defaults, validateOptions, parseTable, parseBlast, HitPool, filterHits,
 import { inspectFasta, fastaShards, readTaxonomy, validateManifest, referenceBytes, referenceFile } from './reference.mjs';
 import { annotationWorkbook } from './workbook.mjs';
 import { annotationResultPage } from './result-page.mjs';
+import { addAnnotationJapaneseNames, annotationGroupHeaders, annotationGroupValues, annotationJapaneseHeaders, annotationJapaneseValues, loadJapaneseNames } from './japanese-names.mjs';
+import { taxonomicGroup } from './taxonomic-group.mjs';
 import { queryGroups, parallelPlan, sharedReference } from './parallel.mjs';
 import { mapParallel } from '../../get-consensus/app/parallel.mjs';
 import { isMemoryAllocationError } from '../../get-consensus/app/memory.mjs';
@@ -104,19 +106,55 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
     controls.sort((a,b) => Number(a.query.slice(1)) - Number(b.query.slice(1)));
   }
   const result = annotate(table, filtered, taxonomy, controls);
+  let dictionary, japaneseNames;
+  progress(.975, '和名・大分類を照合', 'LCA・最上位ヒット');
+  try {
+    dictionary = await loadJapaneseNames({ signal });
+    warnings.push(...dictionary.warnings);
+    japaneseNames = addAnnotationJapaneseNames(result.rows, dictionary);
+  } catch (error) {
+    signal?.throwIfAborted();
+    warnings.push(`和名の照合を完了できませんでした。分類結果と大分類を保存します。 ${error.message}`);
+  }
+  const classify = dictionary?.group ?? taxonomicGroup;
+  const groupsByPath = new Map();
+  const groupOf = path => {
+    if (!groupsByPath.has(path)) groupsByPath.set(path, classify(path));
+    return groupsByPath.get(path);
+  };
+  for (const { annotation } of result.rows) {
+    annotation.groups = { lca: groupOf(annotation.lca), topTaxpath: groupOf(annotation.topTaxpath) };
+  }
   const renderedHits = rows => rows.map(hit => { const fields = [...hit.fields]; fields[0] = table.rows[Number(hit.query.slice(1))].id; return fields.join('\t'); }).join('\n') + (rows.length ? '\n' : '');
   const manifestOut = { application: 'NAP', stage: 'annotation~rRNA-for-metabarcoding', upstreamCommit: UPSTREAM_COMMIT, blastVersion: '2.16.0+', options: o, input: { name: input.tableFile.name, size: input.tableFile.size }, reference: info,
     execution: { referenceVolumes: shardIndex, blastBatches: completed, referenceDbsize: info.totalBases, maxTargetSequences: MAX_TARGETS, task: 'megablast', threadsPerWorker: 1, queryGroups: batches.length, concurrency },
     summary: { representatives: result.rows.length, annotated: result.rows.filter(row => row.annotation.lca).length, internalControls: result.rows.filter(row => row.annotation.lca === 'internal_control').length, groups: result.species.length, samples: result.names.length }, warnings,
-    elapsedMs: performance.now() - started, ...(input.provenance ? { nap: input.provenance } : {}) };
+    elapsedMs: performance.now() - started, ...(japaneseNames ? { japaneseNames } : {}), ...(input.provenance ? { nap: input.provenance } : {}) };
   save('all.cnt.seq.qual.txt', sourceText); save('queries.fasta', outputBlob(batches.map(batch => batch.query.replace(/^>q(\d+)$/gm, (_, index) => '>' + table.rows[Number(index)].id)), { type: 'text/plain;charset=utf-8' }));
   save('blast.tsv', renderedHits(hits)); save('blast.filtered.tsv', renderedHits(filtered)); save('internalcontrol.blast.tsv', renderedHits(controls));
   save('all.cnt.seq.qual.tax.txt', taxTable(result)); save('all.cnt.seq.qual.tax.sp.txt', taxTable(result, result.species));
-  save('annotations.tsv', ['id\tlca\ttop.taxpath\talign.len\tidentity', ...result.rows.map(row => [row.id, row.annotation.lca, row.annotation.topTaxpath, row.annotation.length, row.annotation.identity].join('\t'))].join('\n') + '\n');
+  const annotationHeaders = ['id', 'lca', 'top.taxpath', 'align.len', 'identity'];
+  const annotationRow = ({ id, annotation }) => [id, annotation.lca, annotation.topTaxpath, annotation.length, annotation.identity];
+  const tsv = (headers, rows) => [headers, ...rows].map(row => row.join('\t')).join('\n') + '\n';
+  save('annotations.tsv', tsv(annotationHeaders, result.rows.map(annotationRow)));
+  const enrichedHeaders = [...annotationHeaders, ...annotationGroupHeaders];
+  if (japaneseNames) enrichedHeaders.push(...annotationJapaneseHeaders);
+  const enrichedRows = result.rows.map(row => {
+    const values = [...annotationRow(row), ...annotationGroupValues(row.annotation.groups)];
+    if (japaneseNames) values.push(...annotationJapaneseValues(row.annotation.japaneseNames));
+    return values;
+  });
+  save('annotations.ja.tsv', '\uFEFF' + tsv(enrichedHeaders, enrichedRows), 'text/tab-separated-values;charset=utf-8');
   progress(.98, '結果ファイルを作成', '分類集計・Excel・HTML');
-  save('all.cnt.seq.qual.tax.sp.xlsx', await annotationWorkbook(result, warnings));
+  result.manifest = manifestOut;
+  try {
+    save('all.cnt.seq.qual.tax.sp.xlsx', await annotationWorkbook(result, warnings));
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    warnings.push(error.message);
+  }
   save('run.json', JSON.stringify(manifestOut, null, 2) + '\n', 'application/json'); save('pipeline.log', logs.filter(Boolean).join('\n') + '\n');
-  result.files = files; result.manifest = manifestOut;
+  result.files = files;
   save('annotation-results.html', annotationResultPage(result), 'text/html;charset=utf-8');
   return result;
 }

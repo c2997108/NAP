@@ -3,7 +3,9 @@ import { memoryBudget, cpuParallelism } from './parallel.mjs';
 import { makeZipInWorker } from '../../shared/zip-client.mjs';
 import { resultBytes, retainedResultBytes } from '../../shared/result-memory.mjs';
 import { outputBlobs } from '../../shared/output-blob.mjs';
+import { annotationTables } from './result-page.mjs';
 const $ = id => document.getElementById(id);
+const groupedTaxonomyTable = 'all.cnt.seq.qual.tax.sp.txt';
 let tableFile, referenceFile, pathFile, dbFiles = [], provenance = null, worker, result, busy = false, generation = 0, timer, started;
 let manualBudgetMB = defaults.memoryBudgetMB;
 let manualParallelQueries = defaults.parallelQueries;
@@ -68,11 +70,11 @@ function releaseWorker(terminate = true) {if(worker){worker.onmessage=worker.one
 function finish(data) {
   data.files = outputBlobs(data.files);
   result = data; $('results').hidden = false;
+  $('save-xlsx').disabled = !result.files.has('all.cnt.seq.qual.tax.sp.xlsx');
   const s = result.manifest.summary;
   $('metrics').textContent = `${s.representatives} 代表配列 / ${s.annotated} 配列に分類情報 / ${s.internalControls} 内部コントロール / ${s.groups} 分類グループ`;
   $('warnings').textContent = result.manifest.warnings.join('\n');
-  table('annotation-results',['ID','長さ (bp)','LCA','最上位ヒットの分類','アラインメント長','一致率 (%)',...result.names,'合計'],result.rows.map(row => [row.id,row.seq.length,row.annotation.lca || 'No Hit',row.annotation.topTaxpath,row.annotation.length,row.annotation.identity,...row.counts,row.total]));
-  table('species-results',['代表ID','LCA','最上位ヒットの分類',...result.names,'合計'],result.species.map(row => [row.id,row.annotation.lca || 'No Hit',row.annotation.topTaxpath,...row.counts,row.total]));
+  for (const { id, headers, rows } of annotationTables(result)) table(id, headers, rows);
   $('outputs').replaceChildren();
   for (const [name, blob] of result.files) { const button = document.createElement('button'); button.className = 'file-button'; button.textContent = name; button.onclick = () => download(name, blob); $('outputs').append(button); }
   $('progress').value = 1; $('progress-value').textContent = '100% · 完了';
@@ -122,5 +124,27 @@ $('demo').onclick = async () => {
     $('reference-mode').value = 'fasta'; referenceMode(); status('合成デモを読み込みました。Demo分類の動作確認用データです。');
   } catch (error) { status(error.message,true); }
 };
-window.napAnnotation = { setTable, get result() { return result; }, get state() { return { busy, revision:generation, resultBytes:resultBytes(result?.files), input:tableFile ? {name:tableFile.name,size:tableFile.size} : null, result:result?.manifest.summary }; } };
+window.napAnnotation = {
+  setTable,
+  exportTable(revision = generation) {
+    const blob = result?.files.get(groupedTaxonomyTable);
+    if (busy || revision !== generation || !blob) throw Error('分類解析の完了後に集計表を渡してください。');
+    const { groups, samples } = result.manifest.summary;
+    return {
+      file: new File([blob], groupedTaxonomyTable, { type: 'text/tab-separated-values;charset=utf-8' }),
+      provenance: { application: 'NAP', stage: 'annotation', groups, samples },
+    };
+  },
+  get result() { return result; },
+  get state() {
+    const table = result?.files.get(groupedTaxonomyTable);
+    const summary = result?.manifest.summary;
+    return {
+      busy, revision: generation, resultBytes: resultBytes(result?.files),
+      input: tableFile ? { name: tableFile.name, size: tableFile.size } : null,
+      result: summary,
+      table: table ? { name: groupedTaxonomyTable, size: table.size, groups: summary.groups, samples: summary.samples } : null,
+    };
+  },
+};
 referenceMode(); memorySettings(); parallelSettings(); controls();

@@ -6,12 +6,13 @@
   <link rel="icon" href="data:,"><link rel="stylesheet" href="./nap.css">
 </head>
 <body>
-  <header class="app-header"><div class="brand"><span class="brand-mark">NAP</span><div><div class="brand-title"><h1>Nanopore Amplicon Pipeline</h1><!-- app-version:start --><span id="app-version" class="app-version" data-version="1.0.0" data-build="fa8105ba32c1" data-updated-at="2026-11-27T22:14:40.505Z" title="表示中のNAPのバージョン・配布ファイルのビルドID・最終更新日時（日本標準時）">v1.0.0<span class="build-id">ビルド fa8105ba32c1</span><time class="updated-at" datetime="2026-11-27T22:14:40.505Z">最終更新 2026-11-28 07:14:40 JST</time></span><!-- app-version:end --></div><p>FASTQの分割から、コンセンサス配列・分類まで。</p></div></div><span class="local-badge">● ブラウザ内で解析</span></header>
+  <header class="app-header"><div class="brand"><span class="brand-mark">NAP</span><div><div class="brand-title"><h1>Nanopore Amplicon Pipeline</h1><!-- app-version:start --><span id="app-version" class="app-version" data-version="1.0.0" data-build="277120990e07" data-updated-at="2026-12-01T00:47:00.276Z" title="表示中のNAPのバージョン・配布ファイルのビルドID・最終更新日時（日本標準時）">v1.0.0<span class="build-id">ビルド 277120990e07</span><time class="updated-at" datetime="2026-12-01T00:47:00.276Z">最終更新 2026-12-01 09:47:00 JST</time></span><!-- app-version:end --></div><p>FASTQの分割から分類・Excel保存まで。</p></div></div><span class="local-badge">● ブラウザ内で解析</span></header>
   <main>
     <div class="workspace-bar"><div class="tabs" role="tablist" aria-label="解析ステップ">
       <button id="tab-split-reads" role="tab" aria-selected="true" aria-controls="panel-split-reads"><span>01</span> split-reads</button>
       <button id="tab-get-consensus" role="tab" aria-selected="false" aria-controls="panel-get-consensus" tabindex="-1"><span>02</span> get-consensus <small id="output-count" hidden></small></button>
       <button id="tab-annotation" role="tab" aria-selected="false" aria-controls="panel-annotation" tabindex="-1"><span>03</span> rRNA annotation</button>
+      <button id="tab-names" role="tab" aria-selected="false" aria-controls="panel-names" tabindex="-1"><span>04</span> 和名・大分類</button>
     </div><p id="workspace-status" role="status" aria-live="polite">入力待ち</p></div>
     <template id="memory-panel-template"><details id="memory-panel" class="memory-panel" aria-labelledby="memory-title">
       <summary id="memory-title">メモリーの状況</summary>
@@ -66,6 +67,15 @@
       <div class="stage-heading"><div><h2>コンセンサス配列に分類情報を追加</h2><p>PortablePipelineのannotation~rRNA-for-metabarcodingを実行します。保存済みの集計表も読み込めます。</p></div></div>
       <section class="handoff-card"><div class="handoff-head"><h3>get-consensusの結果</h3></div><p id="consensus-output-summary" class="session-note">get-consensusを実行すると、ここから集計表を渡せます。</p><div class="transfer-actions"><button id="transfer-consensus" class="primary" disabled>seq.qual.txtを分類解析に渡す</button><p id="annotation-transfer-status" role="status" aria-live="polite">受け渡し後に参照DBと解析条件を確認して開始してください。</p></div></section>
       <iframe id="annotation-frame" data-src="./annotation/" title="rRNA annotation" allow="cross-origin-isolated"></iframe>
+    </section>
+    <section id="panel-names" role="tabpanel" aria-labelledby="tab-names" hidden>
+      <div class="stage-heading"><div><h2>和名と大分類を付けてExcelで保存</h2><p>ステップ3の分類グループ別集計表を渡すか、保存済みの分類結果を読み込みます。</p></div></div>
+      <section class="handoff-card" aria-labelledby="names-handoff-title">
+        <div class="handoff-head"><h3 id="names-handoff-title">rRNA annotationの分類結果</h3></div>
+        <p id="annotation-output-summary" class="session-note">ステップ3が完了すると、分類グループ別集計表を渡せます。</p>
+        <div class="transfer-actions"><button id="transfer-annotation" class="primary" disabled>分類結果をステップ4に渡す</button><p id="names-transfer-status" role="status" aria-live="polite"></p></div>
+      </section>
+      <iframe id="names-frame" name="names-frame" data-src="./annotation/names/index.html?embedded=1" title="和名・大分類" allow="cross-origin-isolated"></iframe>
     </section>
     <p class="session-note">タブを切り替えても入力・結果・実行中の解析は保持されます。ページの再読み込み・終了で消えるため、結果は保存してください。</p>
   </main>

@@ -24,7 +24,7 @@ iframe { display:block; width:100%; min-height:500px; height:900px; border:0; ba
 .sample-list { max-height:340px; overflow:auto; border:1px solid #e1e8e2; border-radius:8px; }
 table { border-collapse:collapse; width:100%; font-size:12px; } th,td { border-bottom:1px solid #e6ece6; padding:11px 15px; text-align:left; } th { background:#edf3e9; color:#6b8564; position:sticky; top:0; z-index:1; font-weight:600; }
 td:first-child { width:58px; } td:nth-last-child(-n+3),th:nth-last-child(-n+3) { text-align:right; white-space:nowrap; } td small { display:block; color:#8c9a8b; font-size:10px; margin-top:3px; } input[type=checkbox] { accent-color:#275a3d; width:16px; height:16px; } .sample-list table { min-width:600px; }
-.transfer-actions { display:flex; align-items:center; gap:18px; flex-wrap:wrap; margin-top:18px; } #transfer-status { flex:1; min-width:200px; margin:0; font-size:11px; line-height:1.8; color:#7a8e7e; } .error { color:#b43832!important; }
+.transfer-actions { display:flex; align-items:center; gap:18px; flex-wrap:wrap; margin-top:18px; } #transfer-status,#names-transfer-status { flex:1; min-width:200px; margin:0; font-size:11px; line-height:1.8; color:#7a8e7e; } #names-transfer-status:empty { display:none; } .error { color:#b43832!important; }
 .session-note { color:#829383; font-size:11px; line-height:1.8; margin:16px 0 28px; }
 footer { max-width:1320px; margin:auto; padding:22px 0; border-top:1px solid #d8e2db; display:flex; justify-content:space-between; gap:18px; font-size:10px; color:#81917f; } footer div { display:flex; gap:18px; } a { color:#6b8765; }
 @media(max-width:1380px) { .app-header,main,footer { margin-left:28px; margin-right:28px; } }

@@ -4,11 +4,11 @@ import { getWorkerMemory } from './shared/worker-host.mjs';
 
 const $=id=>document.getElementById(id);
 const appVersion=$('app-version').dataset.version;
-const stages=['split-reads','get-consensus','annotation'];
-const splitFrame=$('split-frame'),consensusFrame=$('consensus-frame'),annotationFrame=$('annotation-frame');
-const frames={'split-reads':splitFrame,'get-consensus':consensusFrame,annotation:annotationFrame};
+const stages=['split-reads','get-consensus','annotation','names'];
+const splitFrame=$('split-frame'),consensusFrame=$('consensus-frame'),annotationFrame=$('annotation-frame'),namesFrame=$('names-frame');
+const frames={'split-reads':splitFrame,'get-consensus':consensusFrame,annotation:annotationFrame,names:namesFrame};
 const stageActions={};
-const stageApis={'split-reads':'napSplit','get-consensus':'napConsensus',annotation:'napAnnotation'};
+const stageApis={'split-reads':'napSplit','get-consensus':'napConsensus',annotation:'napAnnotation',names:'napNames'};
 const retainedResults=stages.map(name=>({name,bytes:0}));
 let active='split-reads',signature='',selected=new Set(),transferToken=0,transferring=false;
 let outputFiles=[],visibleFiles=[];
@@ -23,6 +23,7 @@ const selectedFiles=()=>visibleFiles.filter(file=>selected.has(file.name));
 const split=()=>splitFrame.contentWindow.napSplit;
 const consensus=()=>consensusFrame.contentWindow.napConsensus;
 const annotation=()=>annotationFrame.contentWindow.napAnnotation;
+const names=()=>namesFrame.contentWindow.napNames;
 const size=bytes=>bytes<1024?`${bytes} B`:bytes<1048576?`${(bytes/1024).toFixed(1)} KiB`:`${(bytes/1048576).toFixed(1)} MiB`;
 function activate(name,focus=false) {
   if(!stages.includes(name))name='split-reads';active=name;
@@ -45,14 +46,14 @@ for(const stage of stages) {
   $(`tab-${stage}`).onkeydown=event=>{
     let target;
     if(['ArrowLeft','ArrowRight'].includes(event.key))target=stages[(stages.indexOf(stage)+(event.key==='ArrowRight'?1:stages.length-1))%stages.length];
-    if(event.key==='Home')target=stages[0];if(event.key==='End')target=stages[1];
+    if(event.key==='Home')target=stages[0];if(event.key==='End')target=stages.at(-1);
     if(target) {event.preventDefault();activate(target,true);}
   };
 }
 window.addEventListener('hashchange',()=>activate(location.hash.slice(1)));
 function updateControls() {
-  const splitState=split()?.state,consensusState=consensus()?.state,annotationState=annotation()?.state;
-  [splitState,consensusState,annotationState].forEach((state,index)=>{
+  const splitState=split()?.state,consensusState=consensus()?.state,annotationState=annotation()?.state,namesState=names()?.state;
+  [splitState,consensusState,annotationState,namesState].forEach((state,index)=>{
     Object.assign(retainedResults[index],{bytes:state?.resultBytes || 0,busy:!!state?.busy,revision:state?.revision || 0});
   });
   const count=splitState?.files.length||0;
@@ -63,10 +64,17 @@ function updateControls() {
   if(stageActions['open-annotation'])stageActions['open-annotation'].disabled=!consensusState?.table || consensusState.busy;
   $('transfer-consensus').disabled=!consensusState?.table || consensusState.busy || !annotationState || annotationState.busy;
   $('consensus-output-summary').textContent=consensusState?.table?`${consensusState.table.name} · ${consensusState.table.representatives} 代表配列 · ${consensusState.table.samples} サンプル`:'get-consensusを実行すると、ここから集計表を渡せます。';
+  const annotationTable=annotationState?.table;
+  const canTransferAnnotation=!!annotationTable && !annotationState.busy && !!namesState && !namesState.busy;
+  $('transfer-annotation').disabled=!canTransferAnnotation;
+  if(stageActions['open-names'])stageActions['open-names'].disabled=!canTransferAnnotation;
+  $('annotation-output-summary').textContent=annotationTable
+    ? `${annotationTable.name} · ${annotationTable.groups} 分類グループ · ${annotationTable.samples} サンプル`
+    : 'ステップ3が完了すると、分類グループ別集計表を渡せます。';
   for(const control of $('handoff-files').querySelectorAll('input,button,select'))control.disabled=transferring;
   $('select-all').disabled=transferring || !visibleFiles.length;
   $('select-none').disabled=transferring || !selected.size;
-  const jobs=[splitState?.busy?'split-reads処理中':'',consensusState?.busy?'get-consensus解析中':'',annotationState?.busy?'分類解析中':''].filter(Boolean);
+  const jobs=[splitState?.busy?'split-reads処理中':'',consensusState?.busy?'get-consensus解析中':'',annotationState?.busy?'分類解析中':'',namesState?.busy?'ステップ4処理中':''].filter(Boolean);
   $('workspace-status').textContent=jobs.length?jobs.join(' · '):count?`${count} サンプルの分割結果`:'入力待ち';
   memoryMonitor.refresh();
 }
@@ -147,9 +155,32 @@ const transferConsensus=()=>{
   } catch(error) {$('annotation-transfer-status').textContent=error.message;$('annotation-transfer-status').classList.add('error');}
 };
 $('transfer-consensus').onclick=transferConsensus;
-for(const [frame,event,refresh,actionId,onNext] of [[splitFrame,'nap:split-state',refreshOutputs,'open-consensus',openConsensus],[consensusFrame,'nap:consensus-state',updateControls,'open-annotation',transferConsensus],[annotationFrame,'nap:annotation-state',updateControls]]) {
+function transferAnnotation() {
+  const message=$('names-transfer-status');
+  try {
+    const source=annotation(), target=names();
+    if(!source || !target)throw Error('ステップ4を読み込んでいます。準備ができてから再度お試しください。');
+    const exported=source.exportTable(source.state.revision);
+    target.setTable(exported.file,exported.provenance);
+    message.textContent='集計表を受け取りました。「和名・大分類を付与」を押してください。';
+    message.classList.remove('error');
+    activate('names',true);
+  } catch(error) {
+    message.textContent=error.message;
+    message.classList.add('error');
+  }
+}
+$('transfer-annotation').onclick=transferAnnotation;
+const connections=[
+  ['split-reads','nap:split-state',refreshOutputs,'open-consensus',openConsensus],
+  ['get-consensus','nap:consensus-state',updateControls,'open-annotation',transferConsensus],
+  ['annotation','nap:annotation-state',updateControls,'open-names',transferAnnotation],
+  ['names','nap:names-state',updateControls],
+];
+for(const [stage,event,refresh,actionId,onNext] of connections) {
+  const frame=frames[stage];
   const connect=()=>{
-    if(!frame.contentWindow.napSplit && !frame.contentWindow.napConsensus && !frame.contentWindow.napAnnotation) {
+    if(!frame.contentWindow[stageApis[stage]]) {
       frame.contentWindow.addEventListener('nap:ready',connect,{once:true});updateControls();return;
     }
     if(frame.contentDocument.body.dataset.napConnected)return;
@@ -174,4 +205,4 @@ window.nap={activateTab:activate,
   retainedResultBytes(excludeStage) {
     return stages.reduce((total,stage)=>total+(stage===excludeStage?0:frames[stage].contentWindow[stageApis[stage]]?.state.resultBytes || 0),0);
   },
-  get state(){return {activeTab:active,selected:selectedFiles().map(file=>file.name),split:split()?.state,consensus:consensus()?.state,annotation:annotation()?.state};}};
+  get state(){return {activeTab:active,selected:selectedFiles().map(file=>file.name),split:split()?.state,consensus:consensus()?.state,annotation:annotation()?.state,names:names()?.state};}};

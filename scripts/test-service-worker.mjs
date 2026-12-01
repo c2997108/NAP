@@ -53,10 +53,10 @@ try {
   assert.equal(initial.headers()['cross-origin-embedder-policy'], undefined);
   await page.waitForFunction(() => document.documentElement.dataset.napIsolation === 'preparing');
   assert.equal(await page.evaluate(() => document.querySelector('main').inert), true);
-  assert.deepEqual(await page.locator('iframe').evaluateAll(frames => frames.map(frame => frame.getAttribute('src'))), [null, null, null]);
+  assert.deepEqual(await page.locator('iframe').evaluateAll(frames => frames.map(frame => frame.getAttribute('src'))), [null, null, null, null]);
   assert.equal(await page.evaluate(() => !!window.nap), false);
   releaseWorker();
-  await page.waitForFunction(() => window.nap?.state.split && window.nap.state.consensus && window.nap.state.annotation);
+  await page.waitForFunction(() => window.nap?.state.split && window.nap.state.consensus && window.nap.state.annotation && window.nap.state.names);
   assert.equal(navigations.length, 2, 'Only one automatic reload on first startup');
   assert.equal(new URL(page.url()).hash, '#get-consensus');
   assert.equal(await page.evaluate(() => document.querySelector('main').inert), false);
@@ -70,11 +70,13 @@ try {
   const split = page.frames().find(frame => frame.url() === base + 'split-reads/');
   const consensus = page.frames().find(frame => frame.url() === base + 'get-consensus/');
   const annotation = page.frames().find(frame => frame.url() === base + 'annotation/');
-  assert.ok(split && consensus && annotation);
+  const names = page.frame({ name: 'names-frame' });
+  assert.ok(split && consensus && annotation && names);
+  assert.equal(names.url(), base + 'annotation/names/index.html?embedded=1');
   assert.equal(await consensus.locator('#memory-panel').isVisible(), true);
   assert.equal(await consensus.locator('#memory-panel').evaluate(element => element.open), false);
   assert.match(await consensus.locator('.memory-note').first().textContent(), /PCの空きRAM.*取得できません/);
-  for (const frame of [page.mainFrame(), split, consensus, annotation]) {
+  for (const frame of [page.mainFrame(), split, consensus, annotation, names]) {
     assert.equal(await frame.evaluate(() => crossOriginIsolated && typeof SharedArrayBuffer === 'function'), true);
   }
   const served = await page.evaluate(async () => {
@@ -82,7 +84,7 @@ try {
     return { coop: response.headers.get('Cross-Origin-Opener-Policy'), coep: response.headers.get('Cross-Origin-Embedder-Policy') };
   });
   assert.deepEqual(served, { coop: 'same-origin', coep: 'require-corp' });
-  console.log(`PASS ${siteFolder}/ headerless /repo/ hosting: one startup reload, deferred inputs/iframes, parent and all three frames isolated`);
+  console.log(`PASS ${siteFolder}/ headerless /repo/ hosting: one startup reload, deferred inputs/iframes, parent and all four frames isolated`);
 
   await page.getByRole('tab', { name: /split-reads/ }).click();
   await split.locator('#load-test').click();
@@ -111,6 +113,14 @@ try {
   await annotation.waitForFunction(()=>!window.napAnnotation.state.busy && window.napAnnotation.result);
   assert.equal(await annotation.evaluate(()=>window.napAnnotation.result.manifest.summary.annotated),2);
   console.log('PASS annotation handoff and actual BLAST demo with project-subpath references on headerless hosting');
+  await annotation.locator('#open-names').click();
+  assert.equal(await page.locator('#tab-names').getAttribute('aria-selected'), 'true');
+  assert.equal(await names.locator('#names-result').isVisible(), false);
+  await names.locator('#start').click();
+  await names.locator('#names-result').waitFor({ state: 'visible', timeout: 30000 });
+  assert.equal(await names.locator('#preview tbody tr').count(), 4);
+  assert.equal(await names.locator('#save-xlsx').isEnabled(), true);
+  console.log('PASS grouped annotation handoff and name enrichment within the isolated fourth stage');
 
   await page.getByRole('tab', { name: /split-reads/ }).click(); await split.locator('#batch-size').fill('17');
   await page.evaluate(() => { window.napUpdateSentinel = 'keep'; });
@@ -130,6 +140,7 @@ try {
   assert.equal(await split.evaluate(() => window.napSplit.state.files.length), 2);
   assert.equal(await consensus.evaluate(() => window.getConsensus.result.manifest.representatives), 2);
   assert.equal(await annotation.evaluate(() => window.napAnnotation.result.manifest.summary.annotated),2);
+  assert.equal(await names.locator('#names-result').evaluate(element => element.hidden), false);
   assert.deepEqual(errors, []); assert.deepEqual(httpErrors, []);
   assert.ok(requests.every(request => request.method === 'GET' && (request.url.startsWith(base) || request.url.startsWith('blob:'))), 'No uploads or external requests');
   await context.close();
@@ -154,6 +165,21 @@ try {
   }
   console.log('PASS standalone split, consensus and VSEARCH tools pages under a repository subpath');
 
+  const namesContext = await browser.newContext(), directNames = await namesContext.newPage();
+  directNames.setDefaultTimeout(30000);
+  await directNames.goto(base + 'annotation/names/');
+  await directNames.locator('#classification-file').setInputFiles({
+    name: 'saved-taxonomy.tsv',
+    mimeType: 'text/tab-separated-values',
+    buffer: Buffer.from('taxonomy_path\nEukaryota;Animalia;Chordata;Mammalia;Homo;Homo sapiens\n'),
+  });
+  await directNames.locator('#start').click();
+  await directNames.locator('#names-result').waitFor({ state: 'visible' });
+  assert.equal(await directNames.locator('#preview tbody tr').count(), 1);
+  assert.match(await directNames.locator('#preview tbody').textContent(), /ヒト.*哺乳類/s);
+  await namesContext.close();
+  console.log('PASS standalone name enrichment reads a saved result on headerless project hosting');
+
   // An unavailable worker or an ineffective worker should explain the failure,
   // leave input inactive and stop instead of repeatedly reloading.
   for (const failure of ['unavailable', 'ineffective']) {
@@ -171,5 +197,5 @@ try {
     await failedContext.close();
   }
   console.log('PASS unavailable/ineffective service workers fail with a message and no reload loop');
-  await writeFile(path.join(output, 'service-worker-report.json'), JSON.stringify({ testedAt: new Date().toISOString(), browser: browser.version(), registration, startupNavigations: navigations.length, serverIsolationHeaders: false, split: run.summary, consensus: result.manifest, errors, httpErrors, externalRequests: 0, checks: ['repository subpath', 'single first-load reload', 'deferred inputs and frames', 'parent/iframe isolation', 'actual WASM split and consensus', 'worker update retains inputs/results', 'standalone entry points', 'unavailable worker', 'reload loop guard', 'no upload or external network'] }, null, 2) + '\n');
+  await writeFile(path.join(output, 'service-worker-report.json'), JSON.stringify({ testedAt: new Date().toISOString(), browser: browser.version(), registration, startupNavigations: navigations.length, serverIsolationHeaders: false, split: run.summary, consensus: result.manifest, errors, httpErrors, externalRequests: 0, checks: ['repository subpath', 'single first-load reload', 'deferred inputs and frames', 'parent and four iframe isolation', 'actual WASM split and consensus', 'grouped annotation handoff and names enrichment', 'worker update retains inputs/results', 'standalone entry points', 'unavailable worker', 'reload loop guard', 'no upload or external network'] }, null, 2) + '\n');
 } finally { releaseWorker(); await browser?.close(); await new Promise(resolve => server.close(resolve)); }

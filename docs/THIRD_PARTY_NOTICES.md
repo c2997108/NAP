@@ -24,3 +24,22 @@ The [corresponding-source archive](public/get-consensus/sources/get-consensus-wa
 The scientific analysis algorithms and compiled tools were retained from the existing browser ports. NAP modifies UI embedding, shared BLAST resource paths, input/result state protection, direct FASTQ transfer, run provenance, completed-read and native-stage progress reporting, primer/sample definition editing, optional amplicon-length bounds, name validation and automatic sample naming, and cross-origin isolation startup on static hosts. The root Git sources contain the modified browser modules. Synthetic demos and integration tests are provided separately from tool sources.
 
 The bundled coi-serviceworker source is unmodified. NAP uses it as a Service Worker with its default `require-corp` policy; the upstream page-side registration and update/reload script is not executed. The application's `bootstrap.mjs` and `isolation.mjs` register it only when needed and defer inputs and embedded apps until the initial reload is complete.
+
+## Japanese taxon names
+
+NAP extracts selected scientific names, Japanese names and ancestor classifications from the following sources into `annotation/names/dictionary.json`. The extraction normalizes names and retains the source attribution. The respective data terms apply.
+
+| Source | Terms |
+| --- | --- |
+| Hiroyuki Motomura and the National Museum of Nature and Science, [List of Japan's All Fish Species, IPT v1.5](https://ipt.kahaku.go.jp/resource?r=20260314_jaflist&v=1.5) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Takashi Yamanouchi, Kohtaroh Shutoh, Takeshi Osawa, Koji Yonekura, Sho Kato and Takashi Shiga, [A checklist of Japanese plant names v1.10](https://gbif.jp/activities/checklist/wamei_checklist_110/) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Atsushi Ebihara and the National Museum of Nature and Science, [FernGreenList v2.0, IPT v1.4](https://ipt.kahaku.go.jp/resource?r=fglistv2&v=1.4) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| The Mycological Society of Japan Database Committee, [Checklist of Japanese Fungi, Japanese name list](https://www.mycology-jp.org/html/checklist_wlist.html) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Yoshihito Ohmura et al., Lichenological Society of Japan, [Checklist of Lichens and Allied Fungi of Japan, 2026-11-04](https://lichenjapan.jp/checklist/) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Herpetological Society of Japan, [Standard Japanese Names of Amphibians and Reptiles of Japan, 2026-07-02](https://herpetology.jp/wamei/index_j.php), accessed 2026-11-30 | [Free use of the listed information](https://herpetology.jp/wamei/citation_j.php) |
+| Biodiversity Center of Japan, Ministry of the Environment, [4th Red List](https://data.e-gov.go.jp/data/dataset/env_20140904_0456) | CC BY |
+| Biodiversity Center of Japan, Ministry of the Environment, [5th Red List](https://data.e-gov.go.jp/data/dataset/env_20260420_1111) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+
+The Japanese species name ヒト for `Homo sapiens` is from the [National Museum of Nature and Science permanent exhibition database](https://db.kahaku.go.jp/exh/col_z1_01/1753137). The JAF List name チチブ for `Tridentiger obscurus` is also matched to the Gobiidae lineages documented by [OBIS](https://obis.org/taxon/283048) and [JAMSTEC BISMaL](https://www.godac.jamstec.go.jp/bismal/j/view/9015870).
+
+The supplemental `annotation/names/catalogue-of-life.json.gz` is derived from [Catalogue of Life Extended Release, 2026-11-20](https://doi.org/10.48580/dgzzc). It extracts Japanese names and the ancestry of the relevant taxa. The release is available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unless otherwise indicated. The extracted snapshot includes citations and terms for the contributing source datasets. See [Catalogue of Life data access](https://www.catalogueoflife.org/howto/access).

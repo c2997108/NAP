@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>分類結果に和名を付与 · NAP</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../../get-consensus/app/style.css">
+  <link id="embedded-style" rel="stylesheet" href="../../engine.css" media="not all">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="../../#annotation"><span class="brand-mark">N</span> NAP</a>
+    <a class="back-link" href="../../#annotation">分類解析へ</a>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>分類結果に和名を付与</h1>
+      <p>学名を辞書と照合し、種・属・科・目の順で利用できる和名を探します。入力データはブラウザ内で処理します。</p>
+    </div>
+
+    <form id="names-form">
+      <section class="card" aria-labelledby="input-heading">
+        <div class="section-title input-title">
+          <h2 id="input-heading">分類結果の入力</h2>
+          <button id="names-demo" type="button" class="secondary">サンプルデータを読み込む</button>
+        </div>
+        <fieldset>
+          <legend>入力方法</legend>
+          <label><input id="file-mode" type="radio" name="input-mode" checked> TSVファイル</label>
+          <label><input id="paste-mode" type="radio" name="input-mode"> 分類パスを貼り付け</label>
+        </fieldset>
+        <div id="file-input">
+          <p id="handoff-summary" class="handoff-summary" hidden></p>
+          <label id="classification-file-label" class="input-label" for="classification-file">分類結果ファイル（UTF-8）</label>
+          <input id="classification-file" type="file" accept=".tsv,.txt,text/tab-separated-values,text/plain" aria-describedby="file-hint">
+          <p id="file-hint" class="hint">NAPの <code>annotations.tsv</code> や分類グループ別集計表（<code>all.cnt.seq.qual.tax.sp.txt</code>、<code>all.cnt.seq.qual.nt.sp.txt</code>）を選べます。一般のTSVでは <code>taxonomy_path</code> 列を読み込みます。</p>
+        </div>
+        <div id="paste-input" hidden>
+          <label class="input-label" for="pasted-paths">分類パス（1行に1件、階層はセミコロン区切り）</label>
+          <textarea id="pasted-paths" rows="6" spellcheck="false" placeholder="Eukaryota;Animalia;Chordata;Actinopterygii;Beloniformes;Adrianichthyidae;Oryzias;Oryzias latipes"></textarea>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="dictionary-heading">
+        <h2 id="dictionary-heading">和名辞書</h2>
+        <p>各階級で学会・博物館などの辞書を先に照合します。候補がなければCatalogue of Life XRを使います。</p>
+        <details>
+          <summary>補足辞書を追加</summary>
+          <label class="input-label" for="supplemental-files">補足辞書（UTF-8 TSV、複数選択可）</label>
+          <input id="supplemental-files" type="file" accept=".tsv,.txt,text/tab-separated-values,text/plain" multiple aria-describedby="dictionary-hint">
+          <p id="dictionary-hint" class="hint">ヘッダーは <code>rank</code>、<code>scientific_name</code>、<code>japanese_name</code>、<code>lineage</code>、<code>source</code> です。階級は <code>species</code>、<code>genus</code>、<code>family</code>、<code>order</code> のいずれかを指定します。<code>lineage</code> は上位階級から順にセミコロンで区切った祖先の学名です（例 <code>k__Animalia;o__Beloniformes;f__Adrianichthyidae;g__Oryzias</code>）。<code>source</code> に資料名やURLを記入します。出典で確認した同じ階級の異名は、異名を <code>scientific_name</code> に、採用学名を任意列の <code>accepted_name</code> に記入できます。</p>
+        </details>
+        <details>
+          <summary>DBCLS候補（要確認）を照合</summary>
+          <label class="input-label" for="dbcls-file">DBCLS / TogoDBの学名・和名CSV（任意）</label>
+          <div class="source-file">
+            <input id="dbcls-file" type="file" accept=".csv,text/csv" aria-describedby="dbcls-hint">
+            <button id="clear-dbcls" type="button" class="secondary" hidden>選択を解除</button>
+          </div>
+          <p id="dbcls-hint" class="hint">採用した種の和名がない分類パスを対象に、末尾の二名法の学名と完全一致した和名を、掲載資料とともに確認用候補欄に表示します。CSVはダウンロードしてからブラウザで選択してください。<a href="https://togodb.org/release/species_names_latin_vs_japanese.csv" target="_blank" rel="noopener">TogoDBのCSVを開く</a></p>
+        </details>
+      </section>
+
+      <div class="run-panel">
+        <div class="run-actions"><button id="start" class="primary" type="submit" disabled>和名・大分類を付与</button></div>
+        <p id="status" role="status" aria-live="polite">分類結果ファイルを選択してください。</p>
+        <p id="dictionary-warning" class="warning" role="status" hidden></p>
+      </div>
+    </form>
+
+    <section id="names-result" aria-labelledby="result-heading" hidden>
+      <div class="section-title results-title">
+        <h2 id="result-heading">照合結果</h2>
+        <div class="result-actions">
+          <button id="save-xlsx" class="primary" type="button" disabled>Excelを保存（.xlsx）</button>
+          <button id="save-tsv" class="secondary" type="button" disabled>和名付きTSVを保存</button>
+        </div>
+      </div>
+      <p id="export-status" class="hint" role="status" hidden></p>
+      <p id="result-count"></p>
+      <p class="hint">LCAと最上位ヒットは個別に照合します。大分類は分類パスの系統に基づく生物グループです。和名や大分類を判定できない場合は、該当欄を空欄にします。</p>
+      <div class="card table-wrap names-preview" tabindex="0" aria-label="照合結果のプレビュー">
+        <table id="preview">
+          <thead>
+            <tr><th id="preview-row-label" scope="col">入力行</th><th scope="col">対象列</th><th scope="col">和名</th><th scope="col">大分類</th><th scope="col">階級</th><th scope="col">判定</th><th scope="col">分類パス</th><th scope="col">照合先の学名</th><th scope="col">出典</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="dbcls-result" aria-labelledby="dbcls-heading" hidden>
+      <h2 id="dbcls-heading">DBCLS候補（要確認）</h2>
+      <p id="dbcls-count"></p>
+      <div id="dbcls-preview-wrap" class="card table-wrap names-preview" tabindex="0" aria-label="DBCLS候補のプレビュー">
+        <table id="dbcls-preview">
+          <thead>
+            <tr><th id="dbcls-row-label" scope="col">入力行</th><th scope="col">対象列</th><th scope="col">和名候補と掲載資料</th><th scope="col">末尾の学名</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>
