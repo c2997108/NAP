@@ -1,24 +1,25 @@
 import { fasta,parseFasta,parseUc,safeName,compare,decode } from './sequence.mjs';
+export const DEFAULT_MIN_READ_QUALITY = 10;
 export const qIdentity = q => (1-10**(-q/10)) - 2*10**(-q/10);
-export function bins(width) {
-  if (width === 'all') return [{label:'all',low:10,high:Infinity}];
+export function bins(width, minReadQuality = DEFAULT_MIN_READ_QUALITY) {
+  if (width === 'all') return [{label:'all',low:minReadQuality,high:Infinity}];
   const result = [{label:'Q20-',low:20,high:Infinity}];
-  for (let high=20;high>10;) { const low=Math.max(10,high-width); result.push({label:`Q${low}-Q${high}`,low,high}); high=low; }
+  for (let high=20;high>minReadQuality;) { const low=Math.max(minReadQuality,high-width); result.push({label:`Q${low}-Q${high}`,low,high}); high=low; }
   return result;
 }
 const tupleCompare = (a,b) => { for(let i=0;i<a.length;i++) if(a[i]!==b[i]) return a[i]-b[i]; return 0; };
-export async function qualityClusters(reads, name, minReads, run, emit, save, onProgress = () => {}) {
+export async function qualityClusters(reads, name, { minReads, minReadQuality }, run, emit, save, onProgress = () => {}) {
   const tagged = reads.map((r,i)=>({...r,label:`read${String(i+1).padStart(4,'0')}|${r.id.split(':')[0]}|len=${r.seq.length}`.replace(/[^A-Za-z0-9_.|=+-]/g,'_')}));
-  let remaining = tagged.filter(r=>r.q!==null && Math.floor(r.q)>=10).sort((a,b)=>compare(a.label,b.label));
-  const skipped = tagged.filter(r=>r.q===null || Math.floor(r.q)<10);
-  save('skipped_reads.tsv','id\treason\tqscore\n'+skipped.map(r=>`${r.id}\t${r.q===null?'missing_qscore':'q_floor_below_10'}\t${r.q??''}\n`).join(''));
+  let remaining = tagged.filter(r=>r.q!==null && Math.floor(r.q)>=minReadQuality).sort((a,b)=>compare(a.label,b.label));
+  const skipped = tagged.filter(r=>r.q===null || Math.floor(r.q)<minReadQuality);
+  save('skipped_reads.tsv','id\treason\tqscore\n'+skipped.map(r=>`${r.id}\t${r.q===null?'missing_qscore':`q_floor_below_${minReadQuality}`}\t${r.q??''}\n`).join(''));
   const accepted=[], trace=[]; let stages=0;
   const widths=[1,2,3,4,5,6,7,8,9,10,'all'];
   for(const [iteration,width] of widths.entries()) {
     if(!remaining.length) break;
     stages++; const removed = new Set(); let processed=0;
     const stageReads=remaining.length, handled=reads.length-stageReads;
-    for(const bin of bins(width)) {
+    for(const bin of bins(width,minReadQuality)) {
       const members=remaining.filter(r=>Math.floor(r.q)>=bin.low && Math.floor(r.q)<bin.high);
       if(!members.length) continue;
       emit(`品質別クラスタリング: ${name} / ${width==='all'?'all':`幅${width}`} / ${bin.label} (${members.length} reads)`);

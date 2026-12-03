@@ -51,8 +51,9 @@ test('FASTA shards never split a reference record, use exact DB size, and stream
   assert.equal(shards.length,3);assert.deepEqual([...shards[1].subjects],[['r1','b']]);
   const taxonomy=await readTaxonomy(blob('a\tRoot;A\nb\tRoot;B\nc\tRoot;C\n'),new Set(['b']));assert.deepEqual([...taxonomy],[['b','Root;B']]);
 });
-test('saved annotation report escapes input identifiers and taxonomy and includes standalone result tables', () => {
+test('saved annotation report escapes input identifiers and taxonomy in the grouped result table', () => {
   const result=annotate({names:['A'],rows:[row('</script>',[1])]},[hit('q0','r')],new Map([['r','Root;<img src=x>']]),[]);
   result.files=new Map();result.manifest={summary:{representatives:1,annotated:1,groups:1},options:defaults,reference:{name:'DB'},warnings:[]};
   const html=annotationResultPage(result);assert.ok(html.includes('&lt;img src=x&gt;'));assert.ok(html.includes('&lt;/script&gt;'));assert.ok(!html.includes('<script>'));assert.ok(html.includes('species-results'));
+  assert.ok(!html.includes('annotation-results'));
 });

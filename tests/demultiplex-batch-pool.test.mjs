@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
-import { runSingleFileBatches } from '../public/split-reads/app/demultiplex-batch-pool.mjs';
+import { runFileBatches } from '../public/split-reads/app/demultiplex-batch-pool.mjs';
 const text=Array.from({length:103},(_,i)=>`@read${i%4} qs:f:${i%10}\nACGTACGT\n+\nIIIIIIII\n`).join('');
 const environment={hardwareConcurrency:8,deviceMemory:32},options={parallelMode:'manual',concurrency:3,batchSize:10};
+const runSingleFileBatches=({file,...settings})=>runFileBatches({files:[file],...settings});
 function slots({failure=false,permanent=false}={}) {
   let created=0,disposed=0,active=0,peak=0,failed=false;
   const attempts=[];
@@ -45,6 +46,28 @@ test('concatenated gzip is counted and streamed once into the same ordered batch
   assert.equal(result.execution.files[0].totalReads,103);assert.equal(result.execution.files[0].consumed,gz.length);
   assert.ok(result.execution.maxBufferedReads<=30);
 });
+test('multiple FASTQs share batch slots past the file count and merge in input order',async()=>{
+  const other=text.replaceAll('ACGTACGT','CACACACA').split('\n').slice(0,116).join('\n')+'\n';
+  const files=[new File([text],'shared.fq'),new File([gzipSync(other)],'shared.fq.gz'),new File([],'empty.fq')];
+  const tools=slots(),progress=[];
+  const result=await runFileBatches({files,options:{...options,concurrency:4},environment,createSlot:tools.createSlot,onProgress:p=>progress.push(p)});
+  assert.equal(result.results.map(r=>r.contents).join(''),text+other);
+  assert.equal(tools.state.peak,4);
+  assert.equal(result.execution.batchCount,14);
+  assert.equal(result.execution.maxActiveBatches,4);
+  assert.equal(result.execution.maxActiveFiles,2);
+  assert.equal(result.execution.completedFiles,3);
+  assert.deepEqual(result.execution.files.map(file=>[file.state,file.totalReads,file.consumed]),[
+    ['complete',103,files[0].size],['complete',29,files[1].size],['complete',0,0],
+  ]);
+  assert.ok(result.execution.maxBufferedReads<=40);
+  assert.ok(progress.some(p=>p.activeFiles===2&&p.activeBatches===4));
+  assert.ok(progress.every((p,i)=>!i||p.fraction>=progress[i-1].fraction));
+  const partlyProcessed=progress.find(p=>p.phase==='processing'&&p.files[0].fraction!==p.files[1].fraction);
+  assert.ok(partlyProcessed);
+  const expected=partlyProcessed.files.reduce((sum,file)=>sum+file.fraction*Math.max(1,file.size),0)/(files[0].size+files[1].size+1);
+  assert.equal(partlyProcessed.fraction,expected);
+});
 test('batch allocation retry keeps its input and output position, reduces parallelism and releases every slot',async()=>{
   const tools=slots({failure:true}),progress=[];
   const result=await runSingleFileBatches({file:new File([text],'one.fq'),options:{...options,concurrency:4},environment,createSlot:tools.createSlot,retryDelay:0,onProgress:p=>progress.push(p)});
@@ -60,6 +83,23 @@ test('permanent batch failure drains peers and closes all slots; invalid or empt
   for(const contents of ['',text+'@truncated\nACGT\n+\n']) {
     const unused=slots();await assert.rejects(runSingleFileBatches({file:new File([contents],'bad.fq'),options,environment,createSlot:unused.createSlot}));assert.equal(unused.state.created,0);
   }
+});
+test('allocation failure during the source stream does not retry at a different read offset',async()=>{
+  const file=new File([text],'retry.fq'),tools=slots(),warnings=[];
+  const firstRecord=text.split('\n').slice(0,4).join('\n')+'\n';
+  let opens=0;
+  const source={name:file.name,size:file.size,slice:(...args)=>file.slice(...args),stream(){
+    if(++opens===1)return file.stream();
+    let sent=false;
+    return new ReadableStream({pull(controller){
+      if(sent)throw Error('Array buffer allocation failed');
+      sent=true;controller.enqueue(new TextEncoder().encode(firstRecord));
+    }});
+  }};
+  await assert.rejects(runSingleFileBatches({file:source,options,environment,createSlot:tools.createSlot,onMemoryPressure:p=>warnings.push(p)}),/FASTQ 読込用のメモリー/);
+  assert.equal(warnings.length,0);
+  assert.equal(opens,2);
+  assert.equal(tools.state.created,0);
 });
 test('a single small batch or a memory-limited device stays within the usable parallel budget',async()=>{
   const tools=slots(),result=await runSingleFileBatches({file:new File([text],'one.fq'),options:{...options,parallelMode:'auto',batchSize:300},environment,createSlot:tools.createSlot});

@@ -36,7 +36,7 @@ async function* lines(file) {
   if (carry) yield carry.replace(/\r$/, '');
 }
 
-export async function namesWorkbook(file, { inputFileName, rowCount, napCountWidth } = {}) {
+export async function namesWorkbook(file, { inputFileName, rowCount, napCountWidth, excelColumnOrder } = {}) {
   const input = lines(file);
   try {
     const first = await input.next();
@@ -46,15 +46,17 @@ export async function namesWorkbook(file, { inputFileName, rowCount, napCountWid
 
     async function* rows() {
       for await (const line of input) {
-        yield line.split('\t').map((text, index) => {
+        const values = line.split('\t').map((text, index) => {
           if (!numeric[index] || !DECIMAL.test(text)) return text;
           const number = Number(text);
           return Number.isFinite(number) ? number : text;
         });
+        yield excelColumnOrder && values.length === headers.length ? excelColumnOrder.map(index => values[index]) : values;
       }
     }
 
-    const { blob, shortenedCells } = await tableWorkbook(headers, rows(), {
+    const excelHeaders = excelColumnOrder ? excelColumnOrder.map(index => headers[index]) : headers;
+    const { blob, shortenedCells } = await tableWorkbook(excelHeaders, rows(), {
       sheetName: '和名付き分類結果',
       rowCount,
       overflowLocation: inputFileName ? `${inputFileName}の和名付きTSV` : '和名付きTSV',

@@ -6,7 +6,7 @@ import { distributionChart } from './distribution-chart.mjs';
 import { resultBytes, retainedResultBytes } from '../../shared/result-memory.mjs';
 const $ = id => document.getElementById(id);
 bindCpuParallelism({ mode: $('parallel-mode'), input: $('concurrency'), hint: $('parallel-hint'), manualDefault: DEFAULT_OPTIONS.concurrency });
-let fastqFiles = [], primerFile, sampleFile, busy = false, generation = 0, latest;
+let fastqFiles = [], busy = false, generation = 0, latest;
 let definitionEditor;
 let resultRevision = 0;
 const notifyState = () => window.dispatchEvent(new Event('nap:split-state'));
@@ -22,7 +22,6 @@ function setBusy(value) {
   busy = value;
   syncControls(); definitionEditor?.setBusy(value);
   $('download-zip').disabled = value || !latest;
-  $('download-fastq-zip').disabled = value || !latest?.summary.samples.length;
   notifyState();
 }
 const client = new DemultiplexClient({ onLog: log, onProgress: progress => {
@@ -62,19 +61,8 @@ function showFileProgress(files) {
 }
 function inputInfo() {
   $('fastq-info').textContent = fastqFiles.length ? fastqFiles.map(file => `${file.name} (${size(file.size)})`).join(' / ') : 'ファイルを選択してください。';
-  $('primer-info').textContent = primerFile ? `${primerFile.name} (${size(primerFile.size)})` : 'primer.fa';
-  $('sample-info').textContent = sampleFile ? `${sampleFile.name} (${size(sampleFile.size)})` : '名前 / Forward primer / Reverse primer / 最小アンプリコン長 / 最大長';
 }
 $('fastq-files').onchange = event => { fastqFiles = [...event.target.files]; inputInfo(); };
-async function openDefinitionFiles() {
-  if (!primerFile || !sampleFile || busy) return;
-  const result = await definitionEditor.importFiles({ openTable: true });
-  if (result?.success) status('プライマーとサンプル表を読み込みました');
-  else if (result?.error) status(result.error, true);
-  notifyState();
-}
-$('primer-file').onchange = event => { definitionEditor.cancelImport(); primerFile = event.target.files[0]; inputInfo(); void openDefinitionFiles(); };
-$('sample-file').onchange = event => { definitionEditor.cancelImport(); sampleFile = event.target.files[0]; inputInfo(); void openDefinitionFiles(); };
 function getOptions() { return { task: $('task').value, primerCoverage: +$('primer-coverage').value, primerIdentity: +$('primer-identity').value, barcodeCoverage: +$('barcode-coverage').value, barcodeIdentity: +$('barcode-identity').value, batchSize: +$('batch-size').value, parallelMode: $('parallel-mode').value, concurrency: +$('concurrency').value, expand: $('expand').checked, suppressChimeras: $('suppress-chimeras').checked }; }
 async function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = name; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
@@ -84,7 +72,7 @@ function saveButton(name, label = '保存') {
   button.onclick = async () => { try { await saveBlob(await client.readFile(name), name.split('/').at(-1)); } catch (error) { status(error.message, true); } };
   return button;
 }
-function clearResults() { client.dispose(); latest = null; resultRevision++; $('summary').replaceChildren(); $('files').replaceChildren(); $('sample-results').querySelector('tbody').replaceChildren(); $('file-progress').querySelector('tbody').replaceChildren(); $('file-progress').hidden = true; progressRows.clear(); $('result-note').textContent = ''; setProgress(0); $('download-zip').disabled = true; $('download-fastq-zip').disabled = true; notifyState(); }
+function clearResults() { client.dispose(); latest = null; resultRevision++; $('summary').replaceChildren(); $('files').replaceChildren(); $('sample-results').querySelector('tbody').replaceChildren(); $('file-progress').querySelector('tbody').replaceChildren(); $('file-progress').hidden = true; progressRows.clear(); $('result-note').textContent = ''; setProgress(0); $('download-zip').disabled = true; notifyState(); }
 function showResult(result) {
   latest = result; const s = result.summary; $('summary').replaceChildren();
   setProgress(1);
@@ -120,14 +108,8 @@ $('split').onclick = async () => {
   const token = generation; clearResults(); $('log').textContent = ''; setBusy(true); status('処理中');
   try {
     if (!fastqFiles.length) throw new Error('FASTQ ファイルを選択してください。');
-    let primerText, sampleText;
-    if (definitionEditor.mode === 'table') {
-      ({ primerText, sampleText } = definitionEditor.export());
-      log('入力表から primer.fasta と sample.txt を生成しました。');
-    } else {
-      if (!primerFile || !sampleFile) throw new Error('プライマー FASTA とサンプル表を選択してください。');
-      [primerText, sampleText] = await Promise.all([primerFile.text(), sampleFile.text()]);
-    }
+    const { primerText, sampleText } = definitionEditor.export();
+    log('入力表から primer.fasta と sample.txt を生成しました。');
     if (token !== generation) return;
     const prepared = prepareInputs(primerText, sampleText, getOptions());
     log(`入力: ${fastqFiles.length} ファイル / ${prepared.primers.length} プライマー / ${prepared.samples.length} サンプル定義`);
@@ -138,30 +120,30 @@ $('split').onclick = async () => {
   finally { if (token === generation) setBusy(false); }
 };
 $('cancel').onclick = () => { generation++; definitionEditor.cancelImport(); client.cancel(); clearResults(); setBusy(false); $('progress-label').textContent = '処理を中止し、出力をリセットしました。'; status('入力待ち'); log('処理を中止し、出力をリセットしました。'); };
-async function downloadZip(fastqOnly) {
+$('download-zip').onclick = async () => {
   const token = generation; setBusy(true); status('ZIP 作成中');
-  try { const blob = await client.zip({ fastqOnly }); if (token !== generation) return; await saveBlob(blob, fastqOnly ? 'nanopore-split-fastq.zip' : 'nanopore-split.zip'); status('完了'); }
+  try { const blob = await client.zip(); if (token !== generation) return; await saveBlob(blob, 'nanopore-split.zip'); status('完了'); }
   catch (error) { if (token === generation) { status('エラー', true); log(error.message); } }
   finally { if (token === generation) setBusy(false); }
-}
-$('download-zip').onclick = () => downloadZip(false);
-$('download-fastq-zip').onclick = () => downloadZip(true);
+};
 $('load-test').onclick = async () => {
   const token = generation; setBusy(true); status('テスト入力を読込み');
   try {
     const names = ['raw-A.fastq.gz', 'raw-B.fastq.gz', 'primer.fa', 'sample.txt'];
     const files = await Promise.all(names.map(async name => { const response = await fetch(`../examples/${name}`); if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`); return new File([await response.blob()], name); }));
     if (token !== generation) return;
-    [fastqFiles, primerFile, sampleFile] = [files.slice(0,2), files[2], files[3]]; definitionEditor.setMode('files'); inputInfo();
-    setBusy(false); await openDefinitionFiles();
+    setBusy(false);
+    const imported = await definitionEditor.importFiles({ primerFile: files[2], sampleFile: files[3] });
     if (token !== generation) return;
+    if (!imported?.success) throw Error(imported?.error || 'デモ定義を読み込めませんでした。');
+    fastqFiles = files.slice(0, 2); $('fastq-files').value = ''; inputInfo();
     status('デモ入力を読込み済み'); log('合成デモ: 2 FASTQ・12リード。既定条件で2サンプルに分割できます。');
   } catch (error) { if (token === generation) { status('エラー', true); log(error.message); } }
   finally { if (token === generation) setBusy(false); }
 };
 $('test-settings').onclick = () => { $('task').value = 'blastn'; $('barcode-identity').value = '80'; $('barcode-coverage').value = '0.9'; status('テスト用設定'); log('テスト用設定: -task blastn / バーコード一致率80% / 被覆率90%。入力に応じて条件を確認してください。'); };
 
-definitionEditor = createDefinitionEditor({ getFiles: () => ({ primerFile, sampleFile }), saveBlob, onAvailabilityChanged: syncControls });
+definitionEditor = createDefinitionEditor({ saveBlob, onAvailabilityChanged: syncControls });
 window.napDefinitions = definitionEditor;
 window.napSplit = {
   get state() {
@@ -173,10 +155,16 @@ window.napSplit = {
   setInputs({fastqFiles:inputs,primerFile:primer,sampleFile:sample}) {
     if(busy)throw Error('split-readsは処理中です。');
     if(!inputs?.length || !primer || !sample)throw Error('FASTQ、primer.fa、sample.txtが必要です。');
-    definitionEditor.cancelImport();clearResults();fastqFiles=[...inputs];primerFile=primer;sampleFile=sample;
-    definitionEditor.setMode('files');
-    for(const id of ['fastq-files','primer-file','sample-file'])$(id).value='';
-    inputInfo();status('入力を読み込みました');notifyState();void openDefinitionFiles();
+    definitionEditor.cancelImport();clearResults();
+    const token=generation;
+    status('入力を読み込んでいます');
+    void definitionEditor.importFiles({primerFile:primer,sampleFile:sample}).then(imported=>{
+      if(token!==generation || !imported) return;
+      if(!imported.success) { status(imported.error, true); return; }
+      fastqFiles=[...inputs];
+      for(const id of ['fastq-files','primer-file','sample-file'])$(id).value='';
+      inputInfo();status('入力を読み込みました');notifyState();
+    });
   },
   async exportFastq(names,revision) {
     if(busy || !latest)throw Error('分割を完了してからFASTQを選択してください。');

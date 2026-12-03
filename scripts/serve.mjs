@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { writeVersion } from './write-version.mjs';
 
 export const publicRoot=fileURLToPath(new URL('../public/',import.meta.url));
+const annotationPrefix='/annotation/database/';
+const localAnnotationRoot=fileURLToPath(new URL('../data/annotation/',import.meta.url));
+const bundledAnnotationRoot=fileURLToPath(new URL('../docs/annotation/database/',import.meta.url));
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.wasm':'application/wasm','.json':'application/json','.txt':'text/plain; charset=utf-8','.fa':'text/plain; charset=utf-8','.fastq':'text/plain; charset=utf-8','.gz':'application/gzip'};
 const headers={
   'Cross-Origin-Opener-Policy':'same-origin',
@@ -15,15 +18,20 @@ const headers={
   'X-Content-Type-Options':'nosniff',
   'Cache-Control':'no-cache',
 };
+async function annotationRoot() {
+  // Resolve the manifest and every shard from the same database directory.
+  const manifest=await stat(path.join(localAnnotationRoot,'manifest.json')).catch(()=>null);
+  return manifest?.isFile() ? localAnnotationRoot : bundledAnnotationRoot;
+}
 export function createServer() {
   return http.createServer(async(req,res)=>{
     try {
       if(!['GET','HEAD'].includes(req.method)) {res.writeHead(405,{...headers,Allow:'GET, HEAD'}).end();return;}
       const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);
       const requested=pathname.endsWith('/')?pathname+'index.html':pathname;
-      const annotationPrefix='/annotation/database/';
-      const servedRoot=requested.startsWith(annotationPrefix)?fileURLToPath(new URL('../data/annotation/',import.meta.url)):publicRoot;
-      const relative=requested.startsWith(annotationPrefix)?requested.slice(annotationPrefix.length):'.'+requested;
+      const isAnnotationDb=requested.startsWith(annotationPrefix);
+      const servedRoot=isAnnotationDb?await annotationRoot():publicRoot;
+      const relative=isAnnotationDb?requested.slice(annotationPrefix.length):'.'+requested;
       const target=path.resolve(servedRoot,relative);
       if(!target.startsWith(path.resolve(servedRoot)+path.sep)) {res.writeHead(403,headers).end('Forbidden');return;}
       const info=await stat(target);

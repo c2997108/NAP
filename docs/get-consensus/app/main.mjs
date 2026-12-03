@@ -9,7 +9,7 @@ import { CONSENSUS_RESULT_PAGE,consensusResultPage,clusteringSummary } from './r
 import { RAW_COUNT_TABLE, CLUSTERED_COUNT_TABLE, CLUSTERED_WORKBOOK, CLUSTER_DECISIONS } from './abundance-clustering.mjs';
 const $=s=>document.querySelector(s),form=$('#options');
 bindCpuParallelism({mode:$('#parallel-mode'),input:form.elements.parallelSamples,hint:$('#parallel-hint'),manualDefault:defaults.parallelSamples});
-let selected=[],worker,result,busy=false,timer,started,viewer,history=[],xlsxUrl,txtUrl;
+let selected=[],worker,result,busy=false,timer,started,viewer,history=[],xlsxUrl;
 let generation=0,inputProvenance=null;
 const progressRows=new Map();
 const notifyState=()=>window.dispatchEvent(new Event('nap:consensus-state'));
@@ -18,6 +18,18 @@ function updateProgress(progress) {
   $('#consensus-progress-panel').hidden=false;$('#consensus-progress').value=value;
   $('#consensus-progress-value').textContent=`${Math.floor(value*100)}% · ${progress.phase||'サンプル解析'}`;
   $('#consensus-progress').setAttribute('aria-valuetext',$('#consensus-progress-value').textContent);
+  const abundance=progress.abundance;
+  $('#consensus-abundance-progress').hidden=!abundance;
+  if(abundance) {
+    const {preparedCandidates,decidedCandidates,totalCandidates,activeWorkers,workerLimit,monteCarlo,localComparison}=abundance;
+    const bar=$('#consensus-abundance-bar');
+    bar.max=totalCandidates;bar.value=decidedCandidates;
+    const detail=[`${preparedCandidates}/${totalCandidates} 候補を比較 · ${decidedCandidates} 件の判定が完了`];
+    if(workerLimit>1) detail.push(`比較Worker ${activeWorkers}/${workerLimit} 稼働中`);
+    if(monteCarlo) detail.push('モンテカルロ検定中（逐次）');
+    else if(localComparison || workerLimit===1) detail.push('逐次比較中');
+    $('#consensus-abundance-detail').textContent=detail.join(' · ');
+  }
   const list=$('#consensus-file-progress');
   for(const file of progress.files||[]) {
     let cached=progressRows.get(file.name);
@@ -32,7 +44,7 @@ function updateProgress(progress) {
     if(cached.text!==text){cached.detail.textContent=text;cached.text=text;}
   }
 }
-function resetProgress() {progressRows.clear();$('#consensus-progress').value=0;$('#consensus-progress').setAttribute('aria-valuetext','0%');$('#consensus-progress-value').textContent='0%';$('#consensus-file-progress').replaceChildren();$('#consensus-progress-panel').hidden=true;}
+function resetProgress() {progressRows.clear();$('#consensus-progress').value=0;$('#consensus-progress').setAttribute('aria-valuetext','0%');$('#consensus-progress-value').textContent='0%';$('#consensus-file-progress').replaceChildren();$('#consensus-abundance-progress').hidden=true;$('#consensus-progress-panel').hidden=true;}
 function status(text) {$('#status').textContent=text;}
 function filesChanged() {
   $('#file-list').replaceChildren();
@@ -48,6 +60,7 @@ function setBusy(value) {
 function releaseWorker(terminate = true) {if(worker){worker.onmessage=worker.onerror=null;if(terminate)worker.terminate();worker=null;}}
 function fail(error) {
   generation++;releaseWorker();setBusy(false);
+  $('#consensus-abundance-progress').hidden=true;
   status(error.name==='AbortError'?'解析を中止しました。':error.message);$('#status').classList.toggle('error',error.name!=='AbortError');
   if(error.name!=='AbortError') {history.push(`エラー詳細:\n${error.details || error.stack || error.message}`);$('#log').textContent=history.slice(-80).join('\n');}
 }
@@ -68,9 +81,6 @@ async function finish(data,token,provenance) {
   if(provenance) {data.manifest.nap=provenance;data.files.set('run.json',new Blob([JSON.stringify(data.manifest,null,2)]));}
   result=data;$('#results').hidden=false;
   result.files.set(CLUSTERED_WORKBOOK,excel);
-  if(txtUrl) URL.revokeObjectURL(txtUrl);
-  txtUrl=URL.createObjectURL(result.files.get(CLUSTERED_COUNT_TABLE));
-  $('#txt-download').href=txtUrl;$('#txt-download').hidden=false;
   if(xlsxUrl) URL.revokeObjectURL(xlsxUrl);
   xlsxUrl=URL.createObjectURL(result.files.get(CLUSTERED_WORKBOOK));
   $('#xlsx-download').href=xlsxUrl;$('#xlsx-download').hidden=false;
@@ -82,12 +92,26 @@ async function finish(data,token,provenance) {
   const table=$('#counts');table.replaceChildren();
   const head=document.createElement('tr');for(const label of ['代表配列','長さ',...result.names,'合計']) {const th=document.createElement('th');th.textContent=label;head.append(th);} const thead=document.createElement('thead');thead.append(head);table.append(thead);
   const tbody=document.createElement('tbody');
+  const hitsBySample = new Map(result.samples.map(({ name, assigned }) => [name, assigned]));
+  const hitCounts = result.names.map(name => hitsBySample.get(name) ?? 0);
+  const hitTotal = hitCounts.reduce((total, count) => total + count, 0);
+  const hitRow = tbody.insertRow();
+  hitRow.id = 'counts-hit-summary';
+  const hitLabel = document.createElement('th');
+  hitLabel.scope = 'row';
+  hitLabel.textContent = 'ヒットリード数（合計）';
+  hitRow.append(hitLabel);
+  hitRow.insertCell();
+  for (const count of [...hitCounts, hitTotal]) hitRow.insertCell().textContent = count.toLocaleString();
   for(const r of result.rows) {
     const tr=document.createElement('tr'),first=document.createElement('td'),button=document.createElement('button');button.className='sequence-link';button.textContent=r.id;button.onclick=()=>viewer?.select(r.id);first.append(button);tr.append(first);
     for(const n of [r.seq.length,...r.counts,r.total]) {const td=document.createElement('td');td.textContent=Number.isInteger(n)?n.toLocaleString():n.toFixed(3);tr.append(td);} tbody.append(tr);
   }
   table.append(tbody);if(!result.rows.length) $('#warnings').textContent+='\nBLAST の閾値を満たすヒットがありません。コンセンサス配列は保存できます。';
-  $('#sample-summary').textContent=result.samples.map(s=>`${s.filename}: ${s.reads} reads → ${s.round1} 初回 / ${s.round2} 統合 / ${s.haplotypes} ハプロタイプ、${s.assigned} reads を割当`).join('\n');
+  $('#sample-summary').textContent=result.samples.map(s=>{
+    const excluded=s.clusterMode==='quality'?`、品質条件で初回クラスタリングから ${s.skipped} reads を除外`:'';
+    return `${s.filename}: ${s.reads} reads → ${s.round1} 初回 / ${s.round2} 統合 / ${s.haplotypes} ハプロタイプ、${s.assigned} reads を割当${excluded}`;
+  }).join('\n');
   viewer?.dispose();viewer=alignmentViewer($('#alignment'),alignments);
   result.files.set(CONSENSUS_RESULT_PAGE,new Blob([consensusResultPage(result,savedLog)],{type:'text/html;charset=utf-8'}));
   $('#outputs').replaceChildren();
@@ -105,8 +129,6 @@ function chooseFiles(files,provenance=null) {
   generation++;selected=next;inputProvenance=provenance?structuredClone(provenance):null;
   resetProgress();
   result=null;viewer?.dispose();viewer=null;$('#results').hidden=true;$('#zip').disabled=true;
-  if(txtUrl) {URL.revokeObjectURL(txtUrl);txtUrl=null;}
-  $('#txt-download').removeAttribute('href');$('#txt-download').hidden=true;
   if(xlsxUrl) {URL.revokeObjectURL(xlsxUrl);xlsxUrl=null;}
   $('#xlsx-download').removeAttribute('href');$('#xlsx-download').hidden=true;
   $('#status').classList.remove('error');filesChanged();
@@ -125,8 +147,6 @@ $('#start').onclick=()=>{
   const token=++generation,provenance=inputProvenance?structuredClone(inputProvenance):null;
   try {
     const settings=options();if(!selected.length) throw Error('FASTQ を選択してください。');
-    if(txtUrl) {URL.revokeObjectURL(txtUrl);txtUrl=null;}
-    $('#txt-download').removeAttribute('href');$('#txt-download').hidden=true;
     if(xlsxUrl) {URL.revokeObjectURL(xlsxUrl);xlsxUrl=null;}
     $('#xlsx-download').removeAttribute('href');$('#xlsx-download').hidden=true;
     $('#status').classList.remove('error');$('#results').hidden=true;$('#zip').disabled=true;result=null;history=[];$('#log').textContent='';resetProgress();$('#consensus-progress-panel').hidden=false;setBusy(true);status('解析を開始しています…');
@@ -138,10 +158,10 @@ $('#start').onclick=()=>{
         const p=data.progress,active=p.parallel?.activeSamples;
         updateProgress(p);
         status(p.message+(active?.length?` · ${active.length} サンプル実行中（${active.join(', ')}）`:''));
-        history.push(p.message);if(history.length>80)history.shift();$('#log').textContent=history.join('\n');$('#log').scrollTop=$('#log').scrollHeight;
+        if(!p.transient) {history.push(p.message);if(history.length>80)history.shift();$('#log').textContent=history.join('\n');$('#log').scrollTop=$('#log').scrollHeight;}
       }
       else if(data.error) fail(Object.assign(new Error(data.error.message),{name:data.error.name,details:data.error.details || data.error.stack}));
-      else {releaseWorker(false);$('#consensus-progress-value').textContent='99% · Excelと結果画面を生成';status('Excelと結果画面を生成しています…');finish(data.result,token,provenance).catch(error=>{if(token===generation)fail(error);});}
+      else {releaseWorker(false);$('#consensus-abundance-progress').hidden=true;$('#consensus-progress-value').textContent='99% · Excelと結果画面を生成';status('Excelと結果画面を生成しています…');finish(data.result,token,provenance).catch(error=>{if(token===generation)fail(error);});}
     };
     worker.postMessage({files:selected,options:settings,memoryContext:{retainedBytes:retainedResultBytes('get-consensus')}});
   } catch(e) {fail(e);}

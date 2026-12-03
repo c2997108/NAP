@@ -20,7 +20,8 @@ export function parseFasta(text) {
 }
 export function qscore(header) {
   const m = header.match(/(?:^|\s)qs:f:([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?=\s|$)/);
-  return m ? Number(m[1]) : null;
+  const score = Number(m?.[1]);
+  return Number.isFinite(score) ? score : null;
 }
 export async function* streamFastq(file, {signal,onProgress = () => {}} = {}) {
   let consumed = 0;

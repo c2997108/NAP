@@ -46,11 +46,17 @@ test('global identity uses Needle end-gap penalties and includes gap columns in 
   const align = (a, b) => globalIdentity(encodeSequence(a, 'a'), encodeSequence(b, 'b'));
   assert.deepEqual(await align('ACGTACGTACGT', 'CGTACGTACGT'), { matches: 11, length: 12, gaps: 1 });
   assert.deepEqual(await align(reference, 'T'.repeat(40)), { matches: 1, length: 79, gaps: 78 });
+  assert.deepEqual(await align('A', 'TAC'), { matches: 0, length: 3, gaps: 2 });
+  assert.deepEqual(await align('ACGTNNNYRRVHDN', 'TCNGTNNNYYRVBHDN'), { matches: 10, length: 16, gaps: 2 });
+  // Needle's preference on a tie can make the reported path direction-dependent.
+  assert.deepEqual(await align('AGCCATGATGGAAGC', 'CTACCTGGCAT'), { matches: 5, length: 17, gaps: 8 });
+  assert.deepEqual(await align('CTACCTGGCAT', 'AGCCATGATGGAAGC'), { matches: 4, length: 20, gaps: 14 });
 });
 
 test('exact and simulated Fisher–Freeman–Halton p-values agree with R', async () => {
-  let state = 1;
+  let state = 1, draws = 0;
   const random = () => {
+    draws++;
     state = Math.imul(1664525, state) + 1013904223 | 0;
     return ((state >>> 0) + .5) / 4294967296;
   };
@@ -65,6 +71,10 @@ test('exact and simulated Fisher–Freeman–Halton p-values agree with R', asyn
   assert.equal(simulated.method, 'monte_carlo');
   assert.equal(simulated.replicates, 1_000_000);
   assert.ok(Math.abs(simulated.pValue - .24822120494662209) < .002);
+  // Preserve the historical stream for the next simulated comparison.
+  assert.equal(simulated.pValue, .24840975159024842);
+  assert.equal(draws, 19_096_322);
+  assert.equal(state, 1_746_393_307);
 });
 
 test('abundance settings use the upstream defaults and validate bounds', () => {

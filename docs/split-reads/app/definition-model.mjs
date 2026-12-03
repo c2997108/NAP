@@ -17,6 +17,23 @@ export function parsePrimerClipboard(text, field) {
   return { rows: field === 'sequence' && !pairs ? lines.map(line => [line.trim()]) : rows, column: pairs ? 0 : ['name', 'sequence'].indexOf(field) };
 }
 
+function inferPrimerDirection(name) {
+  const tokens = name.split(/[._-]/);
+  const ends = [tokens[0], tokens.at(-1)];
+  const forward = ends.some(token => /^(?:forward|f\d*)$/i.test(token));
+  const reverse = ends.some(token => /^(?:reverse|r\d*)$/i.test(token));
+  if (forward !== reverse) return forward ? 'Forward' : 'Reverse';
+}
+
+function assignSample(model, forward, reverse, sample) {
+  Object.assign(model.cell(forward.id, reverse.id), {
+    name: sample.name,
+    min: sample.min ? String(sample.min) : '',
+    max: Number.isFinite(sample.max) ? String(sample.max) : '',
+    customLength: true,
+  });
+}
+
 export class DefinitionModel {
   constructor() {
     this.nextId = 1; this.forward = []; this.reverse = []; this.cells = new Map();
@@ -99,6 +116,44 @@ export class DefinitionModel {
     if (y < 0 || x < 0 || y + data.length > forward.length || data.some(row => x + row.length > reverse.length)) throw Error('貼り付け範囲が表を超えています。先に必要なプライマー行を追加してください。');
     for (const [dy, row] of data.entries()) for (const [dx, name] of row.entries()) this.cell(forward[y + dy].id, reverse[x + dx].id).name = name;
   }
+  replacePrimers(primerText) {
+    const previousNames = new Map(directions.flatMap(direction => this.active(direction).map(row => [row.id, this.primerName(direction, row)])));
+    const previousCells = this.cells;
+    const report = this.import(primerText);
+    const names = direction => new Map(this.active(direction).map(row => [this.primerName(direction, row), row.id]));
+    const forward = names('Forward'), reverse = names('Reverse');
+    let removedSamples = 0;
+    for (const cell of previousCells.values()) {
+      if (!cell.name && !cell.customLength) continue;
+      const forwardId = forward.get(previousNames.get(cell.forwardId)), reverseId = reverse.get(previousNames.get(cell.reverseId));
+      if (forwardId && reverseId) Object.assign(this.cell(forwardId, reverseId), { name: cell.name, min: cell.min, max: cell.max, customLength: cell.customLength });
+      else removedSamples++;
+    }
+    return { ...report, removedSamples };
+  }
+  sampleImportPrimers() {
+    if (!directions.every(direction => this.active(direction).some(row => row.sequence.trim()))) {
+      throw Error('サンプル表を読み込む前に、Forward と Reverse のプライマー配列をそれぞれ1つ以上入力してください。');
+    }
+    return this.primers();
+  }
+  importSamples(sampleText) {
+    const primers = this.sampleImportPrimers();
+    const names = direction => new Map(primers.filter(row => row.direction === direction).map(row => [row.name, row]));
+    const forward = names('Forward'), reverse = names('Reverse');
+    const matched = [], unmatched = [];
+    for (const sample of parseSamples(sampleText)) {
+      const f = forward.get(sample.forward), r = reverse.get(sample.reverse);
+      if (f && r) matched.push({ f, r, sample });
+      else unmatched.push({ name: sample.name, forward: f ? '' : sample.forward, reverse: r ? '' : sample.reverse });
+    }
+    if (matched.length) {
+      this.cells.clear();
+      this.emptyNames = 'omit';
+      for (const { f, r, sample } of matched) assignSample(this, f, r, sample);
+    }
+    return { count: matched.length, unmatched };
+  }
   import(primerText, sampleText = '') {
     const samples = sampleText.trim() ? parseSamples(sampleText) : [];
     const roles = new Map();
@@ -113,8 +168,9 @@ export class DefinitionModel {
         const [name, ...info] = line.slice(1).trim().split(/\s+/);
         const annotations = info.filter(word => /^(Forward|Reverse)$/i.test(word)).map(word => /^Forward$/i.test(word) ? 'Forward' : 'Reverse');
         if (new Set(annotations).size > 1) throw Error(`${name}: Forward / Reverse 情報が両方あります。`);
-        const direction = annotations[0] || roles.get(name) || 'Forward';
-        if (!annotations.length && !roles.has(name)) forwardDefaults.push(name);
+        const knownDirection = annotations[0] || roles.get(name) || inferPrimerDirection(name);
+        const direction = knownDirection || 'Forward';
+        if (!knownDirection) forwardDefaults.push(name);
         if (roles.has(name) && roles.get(name) !== direction) throw Error(`${name}: FASTA の方向情報と sample.txt が一致しません。`);
         current = { name, sequence: '', direction }; records.push(current);
       } else {
@@ -129,10 +185,11 @@ export class DefinitionModel {
     for (const sample of samples) {
       const f = byName.get(sample.forward), r = byName.get(sample.reverse);
       if (!f || !r) throw Error(`サンプル ${sample.name}: primer FASTA に参照名 ${!f ? sample.forward : sample.reverse} がありません。`);
-      Object.assign(next.cell(f.id, r.id), { name: sample.name, min: sample.min ? String(sample.min) : '', max: Number.isFinite(sample.max) ? String(sample.max) : '', customLength: true });
+      assignSample(next, f, r, sample);
     }
     for (const direction of directions) if (!next.rows(direction).length) next.addPrimer(direction);
     this.nextId = next.nextId; this.forward = next.forward; this.reverse = next.reverse; this.cells = next.cells;
+    if (samples.length) this.emptyNames = 'omit';
     return { forwardDefaults };
   }
 }

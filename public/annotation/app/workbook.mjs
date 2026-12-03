@@ -1,17 +1,26 @@
 import { tableWorkbook } from '../../shared/table-workbook.mjs';
-import { annotationGroupHeaders, annotationGroupValues, annotationJapaneseHeaders, annotationJapaneseValues } from './japanese-names.mjs';
+import { annotationGroupValues, japaneseNameColumns, japaneseNameValues } from './japanese-names.mjs';
 
 export async function annotationWorkbook(result, warnings) {
   const named = result.manifest?.japaneseNames;
-  const headers = ['id', 'seq', 'qual', 'lca', 'top.taxpath', 'align.len', 'identity', ...result.names, ...annotationGroupHeaders];
-  if (named) headers.push(...annotationJapaneseHeaders);
+  const relatedHeaders = prefix => [...(named ? japaneseNameColumns(prefix) : []), `${prefix}.group`];
+  const headers = [
+    'id', 'seq', 'qual',
+    'lca', ...relatedHeaders('lca'),
+    'top.taxpath', ...relatedHeaders('top.taxpath'),
+    'align.len', 'identity', ...result.names,
+  ];
 
   function* rows() {
     for (const row of result.species) {
       const { lca, topTaxpath, length, identity, groups, japaneseNames } = row.annotation;
-      const values = [row.id, row.seq, row.qual, lca, topTaxpath, length, identity, ...row.counts, ...annotationGroupValues(groups)];
-      if (named) values.push(...annotationJapaneseValues(japaneseNames));
-      yield values;
+      const [lcaGroup, topGroup] = annotationGroupValues(groups);
+      yield [
+        row.id, row.seq, row.qual,
+        lca, ...(named ? japaneseNameValues(japaneseNames.lca) : []), lcaGroup,
+        topTaxpath, ...(named ? japaneseNameValues(japaneseNames.topTaxpath) : []), topGroup,
+        length, identity, ...row.counts,
+      ];
     }
   }
 

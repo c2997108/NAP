@@ -2,7 +2,7 @@ import { fileParallelPlan } from '../../shared/parallel-settings.mjs';
 import { BlastClient } from './blast-client.mjs';
 import { createDatabases } from './demultiplex-pipeline.mjs';
 import { prepareInputs } from './demultiplex-core.mjs';
-import { runSingleFileBatches } from './demultiplex-batch-pool.mjs';
+import { runFileBatches } from './demultiplex-batch-pool.mjs';
 import { runFilePool } from './demultiplex-file-pool.mjs';
 import { FileProcessingSlot } from './demultiplex-file-client.mjs';
 import { mergeFileResults } from './demultiplex-results.mjs';
@@ -26,16 +26,17 @@ async function run(payload) {
   const showPlan = (plan, unit) => log(`CPU ${plan.cores} 論理コア / ${plan.parallelMode === 'auto' ? '自動' : '手動'}の指定 ${plan.requested} / 推定メモリー予算 ${plan.memoryBudgetMB} MiB / 最大 ${plan.limit} ${unit}同時処理`);
   const onMemoryPressure = p => log(`メモリー不足: 同時処理上限 ${p.previous} → ${p.limit}。${p.name} を再試行します。`);
   const createSlot = () => new FileProcessingSlot({ prepared, databases, diagnostics: payload.diagnostics }, log);
-  let lastProgress, pool, plan;
+  const files = payload.fastqFiles;
+  const filePlan = fileParallelPlan({ parallelMode: prepared.options.parallelMode, parallelCount: prepared.options.concurrency }, files,
+    { referenceBytes, retainedBytes: payload.retainedBytes });
+  let lastProgress, pool, plan = filePlan;
   const onProgress = message => { lastProgress = message; postMessage(message); };
-  if (payload.fastqFiles.length === 1) {
-    pool = await runSingleFileBatches({ file: payload.fastqFiles[0], options: prepared.options, referenceBytes, retainedBytes: payload.retainedBytes, createSlot, onProgress, onMemoryPressure,
+  if (files.length === 1 || (files.length <= filePlan.cores && filePlan.requested > 1)) {
+    pool = await runFileBatches({ files, options: prepared.options, referenceBytes, retainedBytes: payload.retainedBytes, createSlot, onProgress, onMemoryPressure,
       onPlan: value => { plan = value; showPlan(plan, 'バッチ'); } });
-    lastProgress = pool.progress;
   } else {
-    plan = fileParallelPlan({ parallelMode: prepared.options.parallelMode, parallelCount: prepared.options.concurrency }, payload.fastqFiles, { referenceBytes, retainedBytes: payload.retainedBytes });
     showPlan(plan, 'ファイル');
-    pool = await runFilePool({ files: payload.fastqFiles, concurrency: plan.limit, onMemoryPressure, createSlot, onProgress });
+    pool = await runFilePool({ files, concurrency: plan.limit, onMemoryPressure, createSlot, onProgress });
   }
   postMessage({ ...lastProgress, stage: '分割結果を統合・集計' });
   const output = mergeFileResults(pool.results, prepared, { ...payload, diagnostics: Boolean(payload.diagnostics) }, { ...plan, ...pool.execution, databaseBuildMs }, performance.now() - started);

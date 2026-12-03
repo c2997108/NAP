@@ -1,14 +1,10 @@
 [hidden] { display: none !important; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.definition-label { font-size: 12px; color: #627580; margin: 18px 0 8px; }
-.definition-modes { display: flex; gap: 6px; }
-.definition-modes button { border: 1px solid #cedbe0; background: #f6f9f7; color: #627580; padding: 9px 13px; }
-.definition-modes button[aria-selected=true] { background: #e3efe8; color: #245b43; border-color: #9dbcaa; font-weight: 600; }
 .definition-editor { margin-top: 20px; }
 .definition-editor fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .definition-editor h3 { margin: 0; font-size: 14px; }
-.definition-editor .section-head { flex-wrap: wrap; }
-.definition-editor .section-head .hint { margin-bottom: 0; }
+.definition-import-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#definition-import-status { overflow-wrap: anywhere; }
 .primer-grids { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin-top: 20px; }
 .primer-grids section { min-width: 0; }
 .primer-grid-heading, .sample-grid-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }

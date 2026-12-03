@@ -35,14 +35,20 @@ try {
   });
   await page.goto(base+'/split-reads/');await page.waitForFunction(()=>window.napSplit);
   const device=await page.evaluate(()=>({cores:navigator.hardwareConcurrency||2,ram:navigator.deviceMemory||null}));
-  const splitRun=async (mode,single=false,gzip=false)=>page.evaluate(async ({mode,single,gzip})=>{
+  const splitRun=async (mode,fileCount=24,gzip=false)=>page.evaluate(async ({mode,fileCount,gzip})=>{
     window.__cpuAudit.fill(0);const began=performance.now();
     const [gz,primerText,sampleText]=await Promise.all([fetch('../examples/raw-A.fastq.gz').then(r=>r.blob()),fetch('../examples/primer.fa').then(r=>r.text()),fetch('../examples/sample.txt').then(r=>r.text())]);
     const template=await new Response(gz.stream().pipeThrough(new DecompressionStream('gzip'))).text();
     let files=Array.from({length:24},(_,index)=>new File([Array.from({length:50},(_,copy)=>template.replace(/^(@\S+)/gm,`$1_file${index}_copy${copy}`)).join('')],`reads-${index}.fq`));
-    if(single){let file=new File(files,'reads-single.fq');if(gzip)file=new File([await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob()],'reads-single.fq.gz');files=[file];window.__singleInputs={fastqFiles:files,primerFile:new File([primerText],'primer.fa'),sampleFile:new File([sampleText],'sample.txt')};}
+    if(fileCount===1){let file=new File(files,'reads-single.fq');if(gzip)file=new File([await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob()],'reads-single.fq.gz');files=[file];window.__singleInputs={fastqFiles:files,primerFile:new File([primerText],'primer.fa'),sampleFile:new File([sampleText],'sample.txt')};}
+    if(fileCount===2){
+      const first=new File(files.slice(0,7),'reads-first.fq');
+      const second=new Blob(files.slice(7));
+      const compressed=await new Response(second.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+      files=[first,new File([compressed],'reads-second.fq.gz')];
+    }
     const {fileParallelPlan}=await import('../shared/parallel-settings.mjs');
-    const plan=fileParallelPlan({parallelMode:mode,parallelCount:1},files,{jobs:single?24:files.length});
+    const plan=fileParallelPlan({parallelMode:mode,parallelCount:1},files,{jobs:24});
     const progress=[],original=window.demultiplexer.onProgress;window.demultiplexer.onProgress=p=>{original(p);progress.push({fraction:p.fraction||0,activeBatches:p.activeBatches,fileCount:p.fileCount,files:p.files?.length,totalReads:p.totalReads,label:document.getElementById('progress-label').textContent});};
     const result=await window.demultiplexer.run({fastqFiles:files,primerText,sampleText,options:{parallelMode:mode,concurrency:1},diagnostics:true});
     window.demultiplexer.onProgress=original;
@@ -51,7 +57,7 @@ try {
     const science=await Promise.all(names.map(async name=>[name,await (await window.demultiplexer.readFile(name)).text()]));
     const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(science))))].map(v=>v.toString(16).padStart(2,'0')).join('');
     return {elapsedMs:performance.now()-began,plan,execution:report.execution,summary:report.summary,progress,totalReads:report.summary.totalReads,hash,native:[...window.__cpuAudit]};
-  },{mode,single,gzip});
+  },{mode,fileCount,gzip});
   const splitAuto=await splitRun('auto');
   assert.equal(splitAuto.execution.maxActiveFiles,splitAuto.plan.limit);assert.equal(splitAuto.execution.requested,device.cores);
   assert.ok(splitAuto.native[1]>=Math.min(2,splitAuto.plan.limit));assert.equal(splitAuto.native[0],0);
@@ -59,7 +65,7 @@ try {
   const splitSerial=await splitRun('manual');assert.equal(splitSerial.hash,splitAuto.hash);assert.equal(splitSerial.native[1],1);
   splitFailure=true;const splitRetry=await splitRun('auto');assert.equal(splitRetry.hash,splitAuto.hash);assert.equal(splitRetry.execution.memoryRetries,1);assert.ok(splitRetry.execution.concurrency<splitRetry.execution.initialLimit);splitFailure=false;
   console.log('PASS split serial/automatic/retried output hashes match; real allocation error reduces file concurrency');
-  const singleAuto=await splitRun('auto',true),singleSerial=await splitRun('manual',true),singleGzip=await splitRun('auto',true,true);
+  const singleAuto=await splitRun('auto',1),singleSerial=await splitRun('manual',1),singleGzip=await splitRun('auto',1,true);
   for(const report of [singleAuto,singleSerial,singleGzip]) {
     assert.equal(report.hash,splitAuto.hash);assert.equal(report.summary.completedFiles,1);assert.equal(report.execution.files.length,1);
     assert.equal(report.execution.batchCount,24);assert.ok(report.execution.maxBufferedReads<=report.execution.initialLimit*300);
@@ -68,10 +74,27 @@ try {
   }
   assert.equal(singleAuto.execution.maxActiveBatches,singleAuto.plan.limit);assert.ok(singleAuto.native[1]>=Math.min(2,singleAuto.plan.limit));
   assert.equal(singleSerial.native[1],1);assert.ok(singleAuto.progress.some(p=>p.activeBatches>1&&p.label.includes('バッチ')));
-  splitFailure=true;const singleRetry=await splitRun('auto',true);splitFailure=false;
+  splitFailure=true;const singleRetry=await splitRun('auto',1);splitFailure=false;
   assert.equal(singleRetry.hash,splitAuto.hash);assert.equal(singleRetry.execution.memoryRetries,1);assert.ok(singleRetry.execution.concurrency<singleRetry.execution.initialLimit);
   console.log(`PASS single FASTQ: 7200 reads / 24 batches of 300, ${singleAuto.execution.maxActiveBatches} concurrent batch jobs, native overlap ${singleAuto.native[1]}, buffered reads <= ${singleAuto.execution.initialLimit*300}`);
   console.log('PASS single FASTQ serial/parallel/gzip/allocation-retry outputs match multi-file outputs exactly');
+  const fewFiles=await splitRun('auto',2);
+  assert.equal(fewFiles.hash,splitAuto.hash);
+  assert.deepEqual(fewFiles.execution.files.map(file=>file.totalReads),[2100,5100]);
+  assert.equal(fewFiles.summary.completedFiles,2);
+  if(device.cores>=2){
+    assert.equal(fewFiles.execution.mode,'batches');
+    assert.equal(fewFiles.execution.batchCount,24);
+    assert.equal(fewFiles.execution.maxActiveBatches,fewFiles.execution.initialLimit);
+    assert.ok(fewFiles.execution.maxBufferedReads<=fewFiles.execution.initialLimit*300);
+    assert.ok(fewFiles.progress.filter(p=>p.activeBatches!==undefined).every(p=>p.fileCount===2&&p.files===2));
+    assert.ok(fewFiles.progress.every((p,i)=>!i||p.fraction>=fewFiles.progress[i-1].fraction));
+    if(fewFiles.execution.initialLimit>2){
+      assert.ok(fewFiles.native[1]>2,'The actual BLAST overlap should exceed the two-file count');
+      assert.ok(fewFiles.progress.some(p=>p.activeBatches>2));
+    }
+  }
+  console.log(`PASS two unequal FASTQ/FASTQ.gz inputs: ${fewFiles.execution.maxActiveBatches ?? fewFiles.execution.maxActiveFiles} concurrent jobs with identical output`);
   await page.evaluate(()=>window.napSplit.setInputs(window.__singleInputs));await page.waitForFunction(()=>!document.getElementById('split').disabled);
   await page.locator('#split').click();await page.waitForFunction(()=>window.napSplit.state.busy&&document.getElementById('progress-label').textContent.includes('バッチ'));
   await page.locator('#cancel').click();await page.waitForFunction(()=>!window.napSplit.state.busy);assert.equal(await page.evaluate(()=>window.napSplit.state.files.length),0);
@@ -99,6 +122,73 @@ try {
   assert.ok(consensusAuto.native[1]>=Math.min(2,consensusAuto.plan.limit));assert.equal(consensusAuto.native[0],0);
   console.log(`PASS consensus automatic: CPU ${device.cores}, sample jobs ${consensusAuto.concurrency.samplePeak}, BLAST jobs ${consensusAuto.concurrency.blastPeak}, native overlap ${consensusAuto.native[1]}`);
   const consensusSerial=await consensusRun('manual');assert.equal(consensusAuto.hash,consensusSerial.hash);assert.equal(consensusSerial.native[1],1);
-  console.log('PASS consensus automatic and serial TXT files match exactly');assert.deepEqual(errors,[]);
-  await writeFile(new URL('cpu-parallel-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),device,browser:browser.version(),splitAuto,splitSerial,splitRetry,singleAuto,singleSerial,singleGzip,singleRetry,uiReport,consensusAuto,consensusSerial,errors},null,2)+'\n');
+  console.log('PASS consensus automatic and serial TXT files match exactly');
+
+  const abundanceWorkers=[];
+  const recordWorker=worker=>{if(worker.url().endsWith('/abundance-worker.mjs')) abundanceWorkers.push(worker);};
+  page.on('worker',recordWorker);
+  const abundance=await page.evaluate(async()=>{
+    const {clusterAbundance}=await import('./app/abundance-clustering.mjs');
+    const {getWorkerMemory}=await import('../shared/worker-host.mjs');
+    const bases='ACGT', length=900;
+    let state=234;
+    const sequence=Array.from({length},()=>{
+      state=(Math.imul(1664525,state)+1013904223)>>>0;
+      return bases[state>>>30];
+    });
+    const rows=Array.from({length:105},(_,index)=>{
+      const seq=sequence.slice();
+      for(let position=index;position<length;position+=113) seq[position]=bases[(bases.indexOf(seq[position])+1)%4];
+      return {id:`row_${index}`,seq:seq.join(''),qual:'I'.repeat(length),counts:[20-index%7,10-index%3]};
+    });
+    rows.push({id:'different',seq:'T'.repeat(length),qual:'I'.repeat(length),counts:[1,1]});
+    const unitRows=[
+      [27,21,19,16,21,22], [13,19,21,24,19,18], [13,19,21,24,19,18],
+    ].map((counts,index)=>({id:`simulation_${index}`,seq:'ACGT'.repeat(10),qual:'I'.repeat(40),counts}));
+    const options={minIdentity:90,alpha:.01};
+    const compare=async(input, sampleCount, parallelLimit)=>{
+      const started=performance.now();
+      const result=await clusterAbundance(input,sampleCount,{...options,parallelLimit});
+      return {elapsedMs:performance.now()-started,summary:result.summary,execution:result.execution,
+        rows:result.rows,decisions:await result.decisions.text(),remainingWorkers:getWorkerMemory().workers};
+    };
+    const serial=await compare(rows,2,1), parallel=await compare(rows,2,4);
+    const simulationSerial=await compare(unitRows,6,1), simulationParallel=await compare(unitRows,6,4);
+    const beforeFailure=globalThis.Worker;
+    let fallback;
+    try {
+      globalThis.Worker=class extends beforeFailure {
+        constructor(url, init) {
+          if(String(url).endsWith('/abundance-worker.mjs')) throw Error('Simulated abundance Worker startup failure');
+          super(url,init);
+        }
+      };
+      fallback=await compare(unitRows,6,4);
+    } finally {globalThis.Worker=beforeFailure;}
+    const controller=new AbortController();
+    const cancelled=clusterAbundance(rows,2,{...options,parallelLimit:4,signal:controller.signal}).then(()=>false,error=>error.name==='AbortError');
+    setTimeout(()=>controller.abort(),0);
+    return {serial,parallel,simulationSerial,simulationParallel,fallback,cancelled:await cancelled,remainingWorkers:getWorkerMemory().workers};
+  });
+  page.off('worker',recordWorker);
+  for(const [baseline,compared] of [[abundance.serial,abundance.parallel],[abundance.simulationSerial,abundance.simulationParallel],[abundance.simulationSerial,abundance.fallback]]) {
+    assert.deepEqual(compared.rows,baseline.rows);
+    assert.deepEqual(compared.summary,baseline.summary);
+    assert.equal(compared.decisions,baseline.decisions);
+    assert.equal(compared.remainingWorkers,0);
+  }
+  assert.equal(abundance.serial.summary.clusters,2);
+  assert.equal(abundance.parallel.execution.peak,4);
+  assert.ok(abundanceWorkers.length>=4);
+  assert.equal(abundance.simulationParallel.summary.simulatedTests,2);
+  assert.equal(abundance.simulationParallel.execution.peak,2);
+  const simulatedValues=abundance.simulationParallel.decisions.trimEnd().split('\n').slice(2).map(line=>line.split('\t')[11]);
+  assert.deepEqual(simulatedValues,['0.248008751991248','0.24868175131824868'],'The original shared random stream is preserved across consecutive simulations');
+  assert.equal(abundance.fallback.execution.fallback,true);
+  assert.equal(abundance.cancelled,true);
+  assert.equal(abundance.remainingWorkers,0);
+  console.log(`PASS deterministic abundance clustering with 4 Workers, ordered simulations, startup fallback and cancellation (${Math.round(abundance.serial.elapsedMs)} ms serial, ${Math.round(abundance.parallel.elapsedMs)} ms parallel)`);
+  assert.deepEqual(errors,[]);
+  const abundanceTimings={serialMs:abundance.serial.elapsedMs,parallelMs:abundance.parallel.elapsedMs,peak:abundance.parallel.execution.peak};
+  await writeFile(new URL('cpu-parallel-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),device,browser:browser.version(),splitAuto,splitSerial,splitRetry,singleAuto,singleSerial,singleGzip,singleRetry,fewFiles,uiReport,consensusAuto,consensusSerial,abundanceTimings,errors},null,2)+'\n');
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

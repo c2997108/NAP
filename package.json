@@ -1,6 +1,6 @@
 {
   "name": "nap-nanopore-amplicon-pipeline",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Browser-based Nanopore amplicon splitting and consensus pipeline",
   "type": "module",

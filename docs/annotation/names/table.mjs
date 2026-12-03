@@ -51,15 +51,25 @@ export function enrichTable(text, dictionary, { previewLimit = 50, dbclsText = n
     throw Error('同じ種類の分類列が複数あります。分類列の名前を確認してください。');
   }
   const dbcls = dbclsText !== null ? { count: 0, preview: [] } : null;
-  const added = scopes.flatMap(({ prefix }) => [
-    ...japaneseNameColumns(prefix),
-    `${prefix}.group`,
-    ...(dbcls ? [`${prefix}.dbcls.review_candidates`, `${prefix}.dbcls.sources`] : []),
-  ]);
+  const adjacent = new Map();
+  const trailing = [];
+  let nextColumn = headers.length;
+  const added = scopes.flatMap(({ index, prefix }) => {
+    const columns = [
+      ...japaneseNameColumns(prefix),
+      `${prefix}.group`,
+      ...(dbcls ? [`${prefix}.dbcls.review_candidates`, `${prefix}.dbcls.sources`] : []),
+    ];
+    const indexes = columns.map(() => nextColumn++);
+    if (prefix === 'taxonomy_path') trailing.push(...indexes);
+    else adjacent.set(index, indexes);
+    return columns;
+  });
   const existing = new Set(headers.map(normalizeHeader));
   const duplicate = !isNapCounts && added.find(column => existing.has(normalizeHeader(column)));
   if (duplicate) throw Error(`すでに ${duplicate} 列があります。和名付与前の表を選択してください。`);
   const resultHeaders = isNapCounts ? added.map(column => unusedColumn(column, existing)) : added;
+  const excelColumnOrder = [...headers.flatMap((_, index) => [index, ...(adjacent.get(index) ?? [])]), ...trailing];
 
   function* tableRows() {
     for (let index = 1; index < lines.length; index++) {
@@ -126,5 +136,5 @@ export function enrichTable(text, dictionary, { previewLimit = 50, dbclsText = n
   }
   if (!rowCount) throw Error('表に照合するデータ行がありません。');
   if (chunk) parts.push(chunk);
-  return { rowCount, napCountWidth: isNapCounts ? headers.length : 0, preview, counts, dbcls, warnings: dictionary.warnings || [], blob: outputBlob(parts, { type: 'text/tab-separated-values;charset=utf-8' }) };
+  return { rowCount, napCountWidth: isNapCounts ? headers.length : 0, excelColumnOrder, preview, counts, dbcls, warnings: dictionary.warnings || [], blob: outputBlob(parts, { type: 'text/tab-separated-values;charset=utf-8' }) };
 }

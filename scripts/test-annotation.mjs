@@ -28,6 +28,22 @@ server.on('request',(req,res)=>{
 });
 let browser;
 try {
+  async function readManifest(file) {
+    try { return JSON.parse(await readFile(path.join(root,file),'utf8')); }
+    catch (error) { if(error.code!=='ENOENT') throw error; }
+  }
+  const defaultDb=(await readManifest('data/annotation/manifest.json')) ?? (await readManifest('docs/annotation/database/manifest.json'));
+  if(defaultDb) {
+    const dbUrl=`${base}/annotation/database/`;
+    const manifestResponse=await fetch(dbUrl+'manifest.json');
+    assert.equal(manifestResponse.status,200);
+    assert.deepEqual(await manifestResponse.json(),defaultDb);
+    for(const spec of [defaultDb.taxonomy,...defaultDb.shards[0].files]) {
+      const response=await fetch(new URL(spec.url,dbUrl),{method:'HEAD'});
+      assert.equal(response.status,200,`${spec.name} is served alongside the default DB manifest`);
+    }
+    console.log('PASS default reference DB serves its manifest, taxonomy mapping and first BLAST volume');
+  }
   browser=await chromium.launch({channel,headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];
   page.setDefaultTimeout(600000);page.on('pageerror',error=>errors.push(error.message));
@@ -35,6 +51,17 @@ try {
   assert.equal(await page.evaluate(()=>crossOriginIsolated),true,'Service worker isolates headerless project hosting');
   const consensus=page.frame({name:'consensus-frame'}),annotation=page.frame({name:'annotation-frame'}),names=page.frame({name:'names-frame'});
   const finished=async()=>{await annotation.waitForFunction(()=>!window.napAnnotation.state.busy,null,{timeout:120000});assert.ok(await annotation.evaluate(()=>window.napAnnotation.result),await annotation.locator('#status').textContent());};
+  const parseWorkbookRows=sheet=>page.evaluate(xml=>{
+    const worksheet=new DOMParser().parseFromString(xml,'application/xml');
+    return [...worksheet.getElementsByTagName('row')].map(row=>[...row.getElementsByTagName('c')].map(cell=>({
+      value:cell.textContent,
+      type:cell.getAttribute('t'),
+    })));
+  },sheet);
+  const parseTsv=text=>text.replace(/^\uFEFF/,'').replace(/\r?\n$/,'').split(/\r?\n/).map(row=>row.split('\t'));
+  const nameFields=['ja.name','ja.rank','ja.scientific_name','ja.source','ja.status','group'];
+  const taxonomyColumns=(headers,fields)=>headers.flatMap(header=>header==='lca' || header==='top.taxpath'
+    ? [header,...fields.map(field=>`${header}.${field}`)] : [header]);
   assert.ok(consensus && annotation && names);assert.equal(await page.getByRole('tab').count(),4);
   assert.equal(await page.locator('#transfer-annotation').isDisabled(),true);
   assert.equal(await names.locator('#names-demo').isEnabled({timeout:10000}),true,'Sample input is available before running earlier stages');
@@ -98,8 +125,10 @@ try {
   assert.equal(tied.topTaxpath.rank,'species');
   assert.deepEqual(result.rows.find(row=>row.annotation.lca===salamanders).annotation.groups,{lca:'両生類',topTaxpath:'両生類'});
   assert.deepEqual(result.rows.find(row=>row.annotation.lca===honeybee).annotation.groups,{lca:'昆虫',topTaxpath:'昆虫'});
-  assert.equal(await annotation.locator('#annotation-results').getByRole('columnheader',{name:'LCAの大分類',exact:true}).count(),1);
-  assert.match(await annotation.locator('#annotation-results').textContent(),/セイヨウミツバチ（種）/);
+  assert.equal(await annotation.getByRole('heading',{name:'配列別の分類',exact:true}).count(),0);
+  assert.equal(await annotation.locator('#annotation-results, #open-names').count(),0);
+  assert.equal(await annotation.locator('#species-results').getByRole('columnheader',{name:'LCAの大分類',exact:true}).count(),1);
+  assert.match(await annotation.locator('#species-results').textContent(),/セイヨウミツバチ（種）/);
   assert.equal(await annotation.locator('#progress').evaluate(element=>element.value),1);
   console.log('PASS actual get-consensus WASM -> exact seq.qual.txt handoff -> sharded BLAST WASM -> global LCA and sample counts');
   console.log('PASS headerless project hosting and one WASM module load per tool across native jobs');
@@ -133,20 +162,29 @@ try {
   assert.equal(strFromU8(archive['all.cnt.seq.qual.txt']),original);
   assert.ok(archive['all.cnt.seq.qual.tax.txt']);assert.ok(archive['all.cnt.seq.qual.tax.sp.txt']);assert.ok(archive['all.cnt.seq.qual.tax.sp.xlsx']);
   const namedTsv=strFromU8(archive['annotations.ja.tsv']);
+  for(const name of ['all.cnt.seq.qual.tax.txt','annotations.tsv','annotations.ja.tsv']) {
+    assert.equal(parseTsv(strFromU8(archive[name])).length,result.rows.length+1,`${name} includes all individual sequences`);
+  }
   assert.match(namedTsv,/\tlca\.group\ttop\.taxpath\.group\t/);
   assert.match(namedTsv,/\t両生類\t両生類\tサンショウウオ属/);
   assert.match(namedTsv,/サンショウウオ属\tgenus\tHynobius/);
   assert.match(namedTsv,/セイヨウミツバチ\tspecies\tApis mellifera\tCatalogue of Life XR/);
   const xlsx=unzipSync(archive['all.cnt.seq.qual.tax.sp.xlsx']);
   const sheet=strFromU8(xlsx['xl/worksheets/sheet1.xml']);
-  assert.match(sheet,/top.taxpath/);assert.match(sheet,/lca\.group/);assert.match(sheet,/昆虫/);
-  assert.match(sheet,/lca.ja.source/);assert.match(sheet,/セイヨウミツバチ/);
-
   const groupedName='all.cnt.seq.qual.tax.sp.txt',groupedText=strFromU8(archive[groupedName]);
-  assert.equal(await annotation.locator('#open-names').isEnabled(),true);
-  await annotation.locator('#open-names').click();
+  const originalGroup=parseTsv(groupedText);
+  const [annotationHeader,...annotationRows]=await parseWorkbookRows(sheet);
+  assert.deepEqual(annotationHeader.map(cell=>cell.value),taxonomyColumns(originalGroup[0],nameFields),'Step 3 uses the same Excel taxonomy column layout as Step 4');
+  const annotationColumn=key=>annotationHeader.findIndex(cell=>cell.value===key);
+  const beeRow=annotationRows.find(row=>row[annotationColumn('lca')].value===honeybee);
+  assert.equal(beeRow[annotationColumn('lca.ja.name')].value,'セイヨウミツバチ');
+  assert.equal(beeRow[annotationColumn('lca.group')].value,'昆虫');
+
+  await page.locator('#tab-names').click();
   assert.equal(await page.locator('#tab-names').getAttribute('aria-selected'),'true');
   assert.equal(new URL(page.url()).hash,'#names');
+  assert.equal(await names.locator('#start').isDisabled(),true);
+  await page.locator('#transfer-annotation').click();
   assert.equal(await names.locator('#start').isEnabled(),true);
   assert.equal(await names.locator('#names-result').isVisible(),false,'Handoff waits for the user to start enrichment');
   await names.locator('#start').click();
@@ -164,34 +202,29 @@ try {
     await download.saveAs(target);
     return readFile(target);
   };
-  const parseTsv=text=>text.replace(/^\uFEFF/,'').replace(/\r?\n$/,'').split(/\r?\n/).map(row=>row.split('\t'));
   const downloadWorkbookRows=async filename=>{
     const files=unzipSync(await downloadFile('#save-xlsx',filename));
-    return page.evaluate(xml=>{
-      const worksheet=new DOMParser().parseFromString(xml,'application/xml');
-      return [...worksheet.getElementsByTagName('row')].map(row=>[...row.getElementsByTagName('c')].map(cell=>({
-        value:cell.textContent,
-        type:cell.getAttribute('t'),
-      })));
-    },strFromU8(files['xl/worksheets/sheet1.xml']));
+    return parseWorkbookRows(strFromU8(files['xl/worksheets/sheet1.xml']));
   };
-  const originalGroup=parseTsv(groupedText);
   const namedGroup=parseTsv(strFromU8(await downloadFile('#save-tsv','all.cnt.seq.qual.tax.sp.ja.tsv')));
   assert.deepEqual(namedGroup.map(row=>row.slice(0,originalGroup[0].length)),originalGroup,'Step 4 preserves every column and value from the original grouped TSV');
+  assert.deepEqual(namedGroup[0].slice(originalGroup[0].length),['lca','top.taxpath'].flatMap(prefix=>nameFields.map(field=>`${prefix}.${field}`)),'TSV appends the enrichment columns in the existing order');
   const workbookRows=await downloadWorkbookRows('all.cnt.seq.qual.tax.sp.ja.xlsx');
   assert.equal(workbookRows.length,namedGroup.length);
   const [workbookHeader,...workbookData]=workbookRows;
-  assert.deepEqual(workbookHeader.map(cell=>cell.value),namedGroup[0],'Step 4 workbook includes the original and added TSV headers');
+  const workbookColumns=workbookHeader.map(cell=>cell.value);
+  assert.deepEqual(workbookColumns,taxonomyColumns(originalGroup[0],nameFields),'Step 4 places each enrichment block immediately after its taxonomy column');
   const column=key=>namedGroup[0].indexOf(key);
   const numericColumns=new Set(['align.len','identity',...originalGroup[0].slice(7)]);
   for(const [index, cells] of workbookData.entries()) {
     const values=namedGroup[index+1];
     assert.equal(cells.length,values.length);
     for(const [position,cell] of cells.entries()) {
-      if(numericColumns.has(namedGroup[0][position])) {
-        assert.ok(cell.type===null || cell.type==='n',`${namedGroup[0][position]} is a numeric Excel cell`);
-        assert.equal(Number(cell.value),Number(values[position]));
-      } else assert.equal(cell.value,values[position]);
+      const header=workbookColumns[position],value=values[column(header)];
+      if(numericColumns.has(header)) {
+        assert.ok(cell.type===null || cell.type==='n',`${header} is a numeric Excel cell`);
+        assert.equal(Number(cell.value),Number(value));
+      } else assert.equal(cell.value,value);
     }
     const expected=result.rows.find(row=>row.annotation.lca===values[column('lca')]).annotation;
     for(const [prefix,key] of [['lca','lca'],['top.taxpath','topTaxpath']]) {
@@ -218,11 +251,14 @@ try {
   const [sampleHeader,...sampleRows]=await downloadWorkbookRows('sample-nt.ja.xlsx');
   const sampleColumn=key=>sampleHeader.findIndex(cell=>cell.value===key);
   assert.equal(sampleRows.length,6);
-  assert.deepEqual(sampleHeader.slice(5,10).map(cell=>cell.value),['nt.identity','nt.coverage','sample_A','sample_B','sample_C']);
+  assert.deepEqual(sampleHeader.map(cell=>cell.value),taxonomyColumns([
+    'id','seq','qual','lca','top.taxpath','nt.identity','nt.coverage','sample_A','sample_B','sample_C',
+  ],nameFields));
   assert.equal(sampleRows[0][0].value,'demo_01');
-  assert.deepEqual(sampleRows[0].slice(5,7),[{value:'100',type:null},{value:'100',type:null}]);
-  assert.deepEqual(sampleRows[0][9],{value:'149',type:null});
-  assert.deepEqual(sampleRows[3][9],{value:'690.999',type:null});
+  const metrics=['nt.identity','nt.coverage'].map(sampleColumn);
+  assert.deepEqual(metrics.map(index=>sampleRows[0][index]),[{value:'100',type:null},{value:'100',type:null}]);
+  assert.deepEqual(sampleRows[0][sampleColumn('sample_C')],{value:'149',type:null});
+  assert.deepEqual(sampleRows[3][sampleColumn('sample_C')],{value:'690.999',type:null});
   const sampleLabels=['lca.ja.name','top.taxpath.ja.name','lca.group'].map(sampleColumn);
   assert.deepEqual(sampleRows.map(cells=>sampleLabels.map(index=>cells[index].value)),[
     ['チチブ','チチブ','魚類'],['ヒト','ヒト','哺乳類'],['ホタルイカ','ホタルイカ','頭足類'],
@@ -241,10 +277,13 @@ try {
   const saved=path.join(out,'annotation-results.html');await writeFile(saved,archive['annotation-results.html']);
   const offline=await browser.newContext();await offline.setOffline(true);const savedPage=await offline.newPage(),network=[];
   savedPage.on('request',request=>{if(/^https?:/.test(request.url()))network.push(request.url());});
-  await savedPage.goto(pathToFileURL(saved).href);assert.equal(await savedPage.locator('#annotation-results tbody tr').count(),2);
+  await savedPage.goto(pathToFileURL(saved).href);
+  assert.equal(await savedPage.getByRole('heading',{name:'配列別の分類',exact:true}).count(),0);
+  assert.equal(await savedPage.locator('#species-results tbody tr').count(),2);
   assert.match(await savedPage.locator('#species-results').textContent(),/サンショウウオ属（属）/);
   assert.match(await savedPage.locator('#species-results').textContent(),/両生類/);
   const links=await savedPage.locator('a[download]').evaluateAll(elements=>elements.map(element=>decodeURIComponent(element.getAttribute('href').slice(2))));
+  assert.ok(links.includes('annotations.ja.tsv'));
   assert.ok(links.every(link=>Object.hasOwn(archive,link)));assert.deepEqual(network,[]);await offline.close();
   await page.screenshot({path:path.join(out,'annotation-desktop.png'),fullPage:true});
   await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -268,7 +307,7 @@ try {
     await new Promise(resolve=>setTimeout(resolve,100));
   } while(Date.now()<deadline);
   assert.deepEqual(activeWorkers,[],'Cancellation terminates analysis and native tool workers');await cdp.detach();
-  console.log('PASS annotation ZIP/Excel/offline HTML, valid archive links, mobile layout, active input guard and cancel worker cleanup');
+  console.log('PASS grouped annotation view and offline HTML, individual sequence downloads, mobile layout and cancel worker cleanup');
   const folder=path.join(out,'reference-folder');await mkdir(folder,{recursive:true});
   const generated=await annotation.evaluate(async text=>{
     const {ConsensusTools}=await import('../get-consensus/tool-client.mjs');

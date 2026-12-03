@@ -3,7 +3,7 @@ import { memoryBudget, cpuParallelism } from './parallel.mjs';
 import { makeZipInWorker } from '../../shared/zip-client.mjs';
 import { resultBytes, retainedResultBytes } from '../../shared/result-memory.mjs';
 import { outputBlobs } from '../../shared/output-blob.mjs';
-import { annotationTables } from './result-page.mjs';
+import { annotationGroupTable } from './result-page.mjs';
 const $ = id => document.getElementById(id);
 const groupedTaxonomyTable = 'all.cnt.seq.qual.tax.sp.txt';
 let tableFile, referenceFile, pathFile, dbFiles = [], provenance = null, worker, result, busy = false, generation = 0, timer, started;
@@ -74,7 +74,8 @@ function finish(data) {
   const s = result.manifest.summary;
   $('metrics').textContent = `${s.representatives} 代表配列 / ${s.annotated} 配列に分類情報 / ${s.internalControls} 内部コントロール / ${s.groups} 分類グループ`;
   $('warnings').textContent = result.manifest.warnings.join('\n');
-  for (const { id, headers, rows } of annotationTables(result)) table(id, headers, rows);
+  const { id, headers, rows } = annotationGroupTable(result);
+  table(id, headers, rows);
   $('outputs').replaceChildren();
   for (const [name, blob] of result.files) { const button = document.createElement('button'); button.className = 'file-button'; button.textContent = name; button.onclick = () => download(name, blob); $('outputs').append(button); }
   $('progress').value = 1; $('progress-value').textContent = '100% · 完了';

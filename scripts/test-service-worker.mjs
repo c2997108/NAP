@@ -113,7 +113,8 @@ try {
   await annotation.waitForFunction(()=>!window.napAnnotation.state.busy && window.napAnnotation.result);
   assert.equal(await annotation.evaluate(()=>window.napAnnotation.result.manifest.summary.annotated),2);
   console.log('PASS annotation handoff and actual BLAST demo with project-subpath references on headerless hosting');
-  await annotation.locator('#open-names').click();
+  await page.getByRole('tab', { name: /和名・大分類/ }).click();
+  await page.locator('#transfer-annotation').click();
   assert.equal(await page.locator('#tab-names').getAttribute('aria-selected'), 'true');
   assert.equal(await names.locator('#names-result').isVisible(), false);
   await names.locator('#start').click();

@@ -1,6 +1,6 @@
 import { ConsensusTools } from '../tool-client.mjs';
 import { readFastq,streamFastq,fasta,fastq,parseFasta,parseUc,consensus,decode,sampleName,safeName,compare } from './sequence.mjs';
-import { qualityClusters } from './qcluster.mjs';
+import { DEFAULT_MIN_READ_QUALITY, qualityClusters } from './qcluster.mjs';
 import { callVariants,vcf } from './variants.mjs';
 import { haplotypes,phasePositions } from './haplotype.mjs';
 import { mapParallel } from './parallel.mjs';
@@ -11,13 +11,15 @@ import { resultBytes } from '../../shared/result-memory.mjs';
 import { toolScope } from './tool-scope.mjs';
 import { isMemoryAllocationError } from './memory.mjs';
 import { clusterAbundance, RAW_COUNT_TABLE, CLUSTERED_COUNT_TABLE, CLUSTER_DECISIONS } from './abundance-clustering.mjs';
-export const defaults={firstIdentity:.97,minReads:3,maxReads:30,secondIdentity:.99,allIdentity:1,blastIdentity:.9,minBitscore:200,minDepth:30,batchSize:300,abundanceMinIdentity:90,abundanceMinPValue:.01,parallelMode:'auto',parallelSamples:8,strand:'plus',adjustDirection:false,haplotypes:true};
+export const defaults={firstIdentity:.97,minReadQuality:DEFAULT_MIN_READ_QUALITY,minReads:3,maxReads:30,secondIdentity:.99,allIdentity:1,blastIdentity:.9,minBitscore:200,minDepth:30,batchSize:300,abundanceMinIdentity:90,abundanceMinPValue:.01,parallelMode:'auto',parallelSamples:8,strand:'plus',adjustDirection:false,haplotypes:true};
 export function validateOptions(options={}) {
   const o={...defaults,...options};
   if(options.parallelMode===undefined && options.parallelSamples!==undefined)o.parallelMode='manual';
   if(!['auto','manual'].includes(o.parallelMode))throw new Error('並列数の設定方法が不正です。');
   for(const key of ['firstIdentity','secondIdentity','blastIdentity']) if(!Number.isFinite(o[key]) || o[key]<=0 || o[key]>1) throw new Error(`${key}: 0 より大きく 1 以下にしてください。`);
   if(!Number.isFinite(o.allIdentity) || o.allIdentity<.4 || o.allIdentity>1) throw new Error('CD-HIT の閾値は 0.4〜1 です。');
+  // Below Q5 the upstream identity formula gives a negative VSEARCH cutoff.
+  if(!Number.isSafeInteger(o.minReadQuality) || o.minReadQuality<5) throw new Error('クラスタリングに使うリードの最小品質は 5 以上の整数にしてください。');
   for(const key of ['minReads','maxReads','minDepth','batchSize','parallelSamples']) if(!Number.isSafeInteger(o[key]) || o[key]<1) throw new Error(`${key}: 正の整数にしてください。`);
   if(o.maxReads>=20000) throw new Error('MAFFT に用いるリード数は 20000 未満にしてください。');
   if(!Number.isFinite(o.minBitscore) || o.minBitscore<0) throw new Error('Bitscore は 0 以上にしてください。');
@@ -60,7 +62,7 @@ export class ConsensusPipeline {
       // The shell detects any qs:f: tag, including malformed tags. Missing or
       // malformed numeric tags must then be skipped instead of legacy fallback.
       if(reads.some(r=>/(?:^|\s)qs:f:/.test(r.header))) {
-        const report=await qualityClusters(reads,name,o.minReads,run,emit,(path,data)=>save(`${work}/iterative_qbin_vsearch/${path}`,data),p=>step('clustering',p.fraction,`品質別 ${p.iteration}/${p.iterations} 回目: ${p.processedReads}/${p.stageReads} reads 処理済み`));
+        const report=await qualityClusters(reads,name,o,run,emit,(path,data)=>save(`${work}/iterative_qbin_vsearch/${path}`,data),p=>step('clustering',p.fraction,`品質別 ${p.iteration}/${p.iterations} 回目: ${p.processedReads}/${p.stageReads} reads 処理済み`));
         clusters=report.groups; Object.assign(sample,{clusterMode:'quality',skipped:report.skipped,leftover:report.leftover});
       } else {
         const result=await run('vsearch',['--cluster_fast','reads.fq','--id',String(o.firstIdentity),'--strand',o.strand,'--centroids','centers.fa','--uc','clusters.uc'],{files:{'reads.fq':fastq(reads)},outputs:['centers.fa','clusters.uc']});
@@ -254,7 +256,8 @@ export class ConsensusPipeline {
     if(!Object.keys(dbFiles).length) throw new Error('BLAST データベースが生成されませんでした。');
     tracker.setGlobal('BLAST集計',1);emit('BLASTデータベース生成完了');
     const sampleCounts=new Map(),totals=new Map();
-    concurrency.blastMemory=reserveOutputs(resultBytes(files),{readsInMemory:false,referenceBytes:Object.values(dbFiles).reduce((total,bytes)=>total+bytes.byteLength,0)});
+    const referenceBytes=Object.values(dbFiles).reduce((total,bytes)=>total+bytes.byteLength,0);
+    concurrency.blastMemory=reserveOutputs(resultBytes(files),{readsInMemory:false,referenceBytes});
     const blastJobs=samples.map((sample,index)=>({...jobs[index],sample,dbFiles}));
     const searched=await mapParallel(blastJobs,plan.limit,(job,index,signal)=>this.sampleJobs.run('blast',{job,options:o},{signal,onProgress:p=>sampleProgress(job.name,p)}),poolOptions('BLAST 集計',blastJobs,'blastPeak'));
     parallel=undefined;
@@ -268,14 +271,32 @@ export class ConsensusPipeline {
     save('all.cnt.seq.txt','id\tseq\t'+names.join('\t')+'\n'+rawRows.map(r=>[r.id,r.seq,...r.counts].join('\t')+'\n').join(''));
     const countTable=rows=>'id\tseq\tqual\t'+names.join('\t')+'\n'+rows.map(r=>[r.id,r.seq,r.qual,...r.counts].join('\t')+'\n').join('');
     save(RAW_COUNT_TABLE,countTable(rawRows));
-    const onClusterProgress=(completed,total)=>{
-      tracker.setClustering(total ? completed/total : 1);
-      emit(`出現パターンで統合 · ${completed}/${total} 配列の判定を完了`);
+    const onClusterProgress=(completed,total,abundance)=>{
+      const candidates=abundance?.totalCandidates || 0;
+      const current=candidates ? abundance.decidedCandidates/candidates : 0;
+      tracker.setClustering(total ? (completed+current)/total : 1);
+      const message=`出現パターンで統合 · ${completed}/${total} 配列の統合先が確定`;
+      if(candidates) this.onProgress({message,commands,abundance,transient:true,...tracker.snapshot()});
+      else emit(message);
     };
-    if(names.length>1)onClusterProgress(0,rawRows.length);
-    const {rows,summary:abundanceClustering,decisions}=await clusterAbundance(rawRows,names.length,{
-      minIdentity:o.abundanceMinIdentity,alpha:o.abundanceMinPValue,signal,onProgress:onClusterProgress,
+    const longest=rawRows.reduce((length,row)=>Math.max(length,row.seq.length),0);
+    // Compare candidates across the available cores even when there were only
+    // two input samples. Use the alignment's widest path arrays to budget one DP row.
+    const clusterPlan=fileParallelPlan({parallelMode:o.parallelMode,parallelCount:o.parallelSamples},[],{
+      jobs:Math.max(1,rawRows.length-1),workingBytes:longest*(3*4+3*8+2),retainedBytes:retainedBytes+resultBytes(files)+referenceBytes,
+    },this.environment);
+    const clusterLimit=budget.memoryRetries ? Math.min(clusterPlan.limit,budget.limit) : clusterPlan.limit;
+    const warnClustering=message=>{warnings.push(message);emit(message);};
+    if(names.length>1) {
+      onClusterProgress(0,rawRows.length);
+      emit(`出現パターンの候補比較 · 同時処理上限 ${clusterLimit}`);
+    }
+    const {rows,summary:abundanceClustering,decisions,execution:abundanceExecution}=await clusterAbundance(rawRows,names.length,{
+      minIdentity:o.abundanceMinIdentity,alpha:o.abundanceMinPValue,signal,parallelLimit:clusterLimit,onProgress:onClusterProgress,
+      onWorkerFallback:error=>warnClustering(`出現パターンの候補比較を逐次処理で再開しました: ${error.message}`),
+      onMemoryPressure:({previous,limit})=>warnClustering(`メモリー不足: 出現パターンの候補比較の同時処理上限 ${previous} → ${limit}。失敗した比較を再試行します。`),
     });
+    concurrency.abundance={...clusterPlan,...abundanceExecution};
     if(abundanceClustering.applied) {
       save(CLUSTERED_COUNT_TABLE,countTable(rows));
       files.set(CLUSTER_DECISIONS,decisions);

@@ -10,6 +10,7 @@ async function packageFiles(blob) {
 
 const sheetXml = files => strFromU8(files['xl/worksheets/sheet1.xml']);
 const tsv = rows => new Blob(['\uFEFF' + rows.map(row => row.join('\t')).join('\r\n') + '\r\n']);
+const sheetHeaders = sheet => Array.from(sheet.match(/<row r="1">(.*?)<\/row>/)[1].matchAll(/<t xml:space="preserve">(.*?)<\/t>/g), match => match[1]);
 
 test('the enriched Excel table retains NAP column order, numeric measurements and literal sequence data', async () => {
   const input = tsv([
@@ -45,9 +46,27 @@ test('NAP sample headings that resemble taxonomy columns stay numeric and separa
   assert.deepEqual(outputRow.slice(0, row.length), row);
   assert.equal(outputRow[outputHeaders.indexOf('lca.group.2')], '哺乳類');
   assert.equal(outputRow[outputHeaders.indexOf('top.taxpath.group')], '昆虫');
-  const { blob } = await namesWorkbook(names.blob, { napCountWidth: names.napCountWidth });
+  const { blob } = await namesWorkbook(names.blob, names);
   const sheet = sheetXml(await packageFiles(blob));
-  assert.match(sheet, /<c r="H2"><v>20<\/v><\/c><c r="I2"><v>30<\/v><\/c><c r="J2"><v>40<\/v><\/c>/);
+  const excelHeaders = sheetHeaders(sheet);
+  assert.deepEqual(excelHeaders.slice(3, 5), ['lca', 'lca.ja.name']);
+  assert.deepEqual(excelHeaders.slice(9, 12), ['lca.group.2', 'top.taxpath', 'top.taxpath.ja.name']);
+  assert.deepEqual(excelHeaders.slice(-3), ['lca', 'taxonomy_path', 'lca.group']);
+  assert.match(sheet, /<c r="T2"><v>20<\/v><\/c><c r="U2"><v>30<\/v><\/c><c r="V2"><v>40<\/v><\/c>/);
+});
+
+test('the Excel blocks follow the source headers and include their DBCLS review fields', async () => {
+  const names = enrichTable('id\ttop_taxpath\tnote\tlca\nq1\tGenus alpha\t001\tGenus beta', {
+    lookup: () => ({ status: 'unmatched' }),
+  }, { dbclsText: 'col1,col2,col3,col4,col5,id\nGenus alpha,アルファ,出版社,資料,2020,\nGenus beta,ベータ,出版社,資料,2021,' });
+  const { blob } = await namesWorkbook(names.blob, names);
+  const sheet = sheetXml(await packageFiles(blob));
+  const fields = ['ja.name', 'ja.rank', 'ja.scientific_name', 'ja.source', 'ja.status', 'group', 'dbcls.review_candidates', 'dbcls.sources'];
+  assert.deepEqual(sheetHeaders(sheet), [
+    'id', 'top_taxpath', ...fields.map(field => `top.taxpath.${field}`), 'note', 'lca', ...fields.map(field => `lca.${field}`),
+  ]);
+  assert.match(sheet, /r="I2" t="inlineStr"><is><t xml:space="preserve">アルファ</);
+  assert.match(sheet, /r="S2" t="inlineStr"><is><t xml:space="preserve">ベータ</);
 });
 
 test('a generic TSV preserves arbitrary numeric-looking and formula-like text', async () => {

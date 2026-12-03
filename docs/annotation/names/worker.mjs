@@ -19,6 +19,7 @@ self.onmessage = async ({ data }) => {
         inputFileName: data.inputFileName,
         rowCount: data.rowCount,
         napCountWidth: data.napCountWidth,
+        excelColumnOrder: data.excelColumnOrder,
       });
       self.postMessage({ result }, outputTransfers([result]));
       return;

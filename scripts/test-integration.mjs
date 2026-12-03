@@ -13,6 +13,27 @@ const server=createServer();await new Promise(resolve=>server.listen(0,'127.0.0.
 const base=`http://127.0.0.1:${server.address().port}`;
 const channel=process.env.BROWSER_CHANNEL||'chrome';
 let browser;
+async function checkHandoffBesideZip(frame, zipSelector, handoffSelector) {
+  const [zip, handoff] = await Promise.all([
+    frame.locator(zipSelector).boundingBox(),
+    frame.locator(`${zipSelector} + ${handoffSelector}`).boundingBox(),
+  ]);
+  assert.ok(zip && handoff, 'The handoff is visible immediately after the ZIP action');
+  assert.ok(handoff.x >= zip.x + zip.width && handoff.y < zip.y + zip.height && zip.y < handoff.y + handoff.height,
+    'The handoff is displayed to the right of ZIP');
+}
+
+async function checkAlignmentScroll(view) {
+  const scroll=view.locator('#alignment .viewer-scroll');
+  assert.equal(await scroll.getAttribute('tabindex'),'0');
+  assert.equal(await view.getByLabel('アラインメントの開始位置',{exact:true}).count(),0);
+  const before=await view.locator('#alignment .viewer-info').textContent();
+  assert.equal(await scroll.evaluate(element=>element.scrollWidth>element.clientWidth),true);
+  await scroll.evaluate(element=>{element.scrollLeft=element.scrollWidth;});
+  await view.waitForFunction(previous=>document.querySelector('#alignment .viewer-info').textContent!==previous,before);
+  assert.ok(await scroll.evaluate(element=>element.scrollLeft)>0);
+}
+
 async function checkSavedPage(name,html,archive,kind) {
   const directory=path.join(output,'saved-pages',name);await mkdir(directory,{recursive:true});
   const file=path.join(directory,'results.html');await writeFile(file,html);
@@ -39,6 +60,7 @@ async function checkSavedPage(name,html,archive,kind) {
       assert.equal(await page.getByLabel('アラインメントを選択').inputValue(),first);
       await page.getByLabel('塩基の表示サイズ').evaluate(element=>{element.value='20';element.dispatchEvent(new Event('input'));});
       assert.equal(await page.getByLabel('塩基の表示サイズ').inputValue(),'20');
+      await checkAlignmentScroll(page);
     }
     const links=await page.locator('a[download]').evaluateAll(elements=>elements.map(element=>decodeURIComponent(element.getAttribute('href').replace(/^\.\//,''))));
     assert.ok(links.every(link=>Object.hasOwn(archive,link)),`Every output link must resolve within its ZIP: ${links.filter(link=>!Object.hasOwn(archive,link))}`);
@@ -65,6 +87,7 @@ try {
   for(const frame of [page.mainFrame(),split,consensus])assert.equal(await frame.evaluate(()=>crossOriginIsolated),true);
   assert.equal(await page.locator('#transfer-selected').isDisabled(),true);
   assert.equal(await consensus.locator('input[name=minReads]').inputValue(),'3');
+  assert.equal(await consensus.locator('input[name=minReadQuality]').inputValue(),'10');
   const cores=await consensus.evaluate(()=>navigator.hardwareConcurrency || 2);
   for(const [frame,field] of [[split,'#concurrency'],[consensus,'input[name=parallelSamples]']]) {
     await page.getByRole('tab',{name:frame===split?/split-reads/:/get-consensus/}).click();
@@ -78,6 +101,8 @@ try {
   }
   await page.getByRole('tab',{name:/get-consensus/}).click();
   assert.equal(await page.locator('#handoff-empty').isVisible(),true);
+  assert.equal(await consensus.locator('input[name=batchSize]').isVisible(),true,'BLAST settings are open initially');
+  assert.equal(await consensus.locator('input[name=abundanceMinIdentity]').isVisible(),true,'Abundance clustering settings are open initially');
   await page.getByRole('tab',{name:/split-reads/}).click();
   await split.locator('#load-test').click();
   await split.waitForFunction(()=>!document.getElementById('split').disabled);
@@ -136,24 +161,30 @@ try {
     await writeFile(path.join(output,'split-output',sample.name+'.fq'),text);
   }
   console.log('PASS actual BLAST WASM: 12 raw reads -> 2 samples, six intact 400-base reads each');
+  await checkHandoffBesideZip(split,'#download-zip','#open-consensus');
   await split.locator('#batch-size').fill('17');
-  const splitZipEvent=page.waitForEvent('download');await split.locator('#download-fastq-zip').click();
-  await (await splitZipEvent).saveAs(path.join(output,'nap-split-fastq.zip'));
-  const splitArchive=unzipSync(await readFile(path.join(output,'nap-split-fastq.zip')));
+  assert.equal(await split.locator('#download-fastq-zip').count(),0);
+  const fastqZipBytes=await split.evaluate(async()=>{
+    const blob=await window.demultiplexer.zip({fastqOnly:true});
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  });
+  const splitArchive=unzipSync(Uint8Array.from(fastqZipBytes));
   assert.deepEqual(Object.keys(splitArchive).sort(),[...Object.keys(splitFiles),'primer.fa','sample.txt','split-barcode-results.html'].sort());
   for(const [name,text] of Object.entries(splitFiles))assert.equal(strFromU8(splitArchive[name]),text);
   assert.equal(strFromU8(splitArchive['primer.fa']),submittedDefinitions.primerText);
   assert.equal(strFromU8(splitArchive['sample.txt']),submittedDefinitions.sampleText);
   await checkSavedPage('split-fastq',strFromU8(splitArchive['split-barcode-results.html']),splitArchive,'split');
-  const splitAllZipEvent=page.waitForEvent('download');await split.locator('#download-zip').click();
-  await (await splitAllZipEvent).saveAs(path.join(output,'nap-split-all.zip'));
+  const splitAllZipEvent=page.waitForEvent('download');await split.getByRole('button',{name:'結果をダウンロード',exact:true}).click();
+  const splitDownload=await splitAllZipEvent;
+  assert.equal(splitDownload.suggestedFilename(),'nanopore-split.zip');
+  await splitDownload.saveAs(path.join(output,'nap-split-all.zip'));
   const splitAllArchive=unzipSync(await readFile(path.join(output,'nap-split-all.zip')));
   assert.equal(strFromU8(splitAllArchive['primer.fa']),submittedDefinitions.primerText);
   assert.equal(strFromU8(splitAllArchive['sample.txt']),submittedDefinitions.sampleText);
   for(const [name,text] of Object.entries(splitFiles))assert.equal(strFromU8(splitAllArchive[`output/${name}`]),text);
   await checkSavedPage('split-all',strFromU8(splitAllArchive['split-barcode-results.html']),splitAllArchive,'split');
   await split.locator('#batch-size').fill('2');
-  console.log('PASS both split ZIP layouts include exact submitted primer/sample definitions and standalone HTML with offline graphs and valid file links');
+  console.log('PASS Results Download saves the complete split ZIP; both archive layouts include submitted definitions and offline HTML');
   await split.locator('#open-consensus').click();
   await page.getByRole('tab',{name:/get-consensus/}).focus();
   await page.keyboard.press('ArrowLeft');
@@ -238,8 +269,7 @@ try {
   await consensus.waitForFunction(()=>window.napConsensus.inputs.length===2 && !window.getConsensus.result);
   const transferred=await consensus.evaluate(async()=>Object.fromEntries(await Promise.all(window.napConsensus.inputs.map(async file=>[file.name,await file.text()]))));
   assert.deepEqual(transferred,splitFiles);
-  const advanced=consensus.locator('details').filter({has:consensus.locator('input[name=batchSize]')}).locator('summary');
-  await advanced.click();await consensus.locator('input[name=batchSize]').fill('2');await advanced.click();
+  await consensus.locator('input[name=batchSize]').fill('2');
   await consensus.evaluate(()=>{
     window.consensusProgressHistory=[];
     window.consensusProgressObserver=new MutationObserver(()=>{
@@ -267,15 +297,22 @@ try {
   const complete=await consensus.evaluate(()=>({manifest:window.getConsensus.result.manifest,rows:window.getConsensus.result.rows}));
   assert.equal(complete.manifest.samples.length,2);assert.equal(complete.manifest.consensuses,2);assert.equal(complete.manifest.representatives,2);
   assert.deepEqual(complete.manifest.samples.map(sample=>sample.assigned),[6,6]);
+  assert.equal(await consensus.locator('#counts tbody tr').first().getAttribute('id'),'counts-hit-summary');
+  assert.deepEqual(await consensus.locator('#counts-hit-summary > *').allTextContents(),['ヒットリード数（合計）','','6','6','12']);
+  assert.equal(await consensus.locator('#counts tbody .sequence-link').count(),2);
   assert.deepEqual(complete.rows.map(row=>row.counts).sort((a,b)=>a[0]-b[0]),[[0,6],[6,0]]);
   assert.deepEqual(complete.rows.map(row=>row.seq).sort(),expected.samples.map(sample=>sample.sequence).sort());
   assert.equal(complete.manifest.concurrency.samplePeak,2);assert.equal(complete.manifest.concurrency.requested,cores);assert.equal(complete.manifest.concurrency.parallelMode,'auto');
-  const txtEvent=page.waitForEvent('download');await consensus.locator('#txt-download').click();
+  await checkAlignmentScroll(consensus);
+  await checkHandoffBesideZip(consensus,'#zip','#open-annotation');
+  assert.equal(await consensus.locator('#txt-download').count(),0);
+  const txtOutput=consensus.locator('#outputs').getByRole('button',{name:'all.cnt.seq.qual.clust.txt',exact:true});
+  const txtEvent=page.waitForEvent('download');await txtOutput.click();
   const txtDownload=await txtEvent;assert.equal(txtDownload.suggestedFilename(),'all.cnt.seq.qual.clust.txt');
   const txtPath=path.join(output,'all.cnt.seq.qual.clust.txt');await txtDownload.saveAs(txtPath);
   const table=await consensus.evaluate(async()=>({blob:await window.getConsensus.result.files.get('all.cnt.seq.qual.clust.txt').text(),handoff:await window.napConsensus.exportTable().file.text()}));
   assert.equal(await readFile(txtPath,'utf8'),table.blob);assert.equal(table.blob,table.handoff);
-  console.log('PASS dedicated TXT download matches the exact rRNA annotation handoff');
+  console.log('PASS handoffs sit beside ZIP; downloading TXT from the output list matches the exact rRNA annotation handoff');
   assert.equal(complete.manifest.nap.split.summary.totalReads,12);
   const archiveEvent=page.waitForEvent('download');await consensus.locator('#zip').click();
   const archiveDownload=await archiveEvent;await archiveDownload.saveAs(path.join(output,'nap-consensus.zip'));
@@ -304,11 +341,25 @@ try {
   assert.equal(await consensus.evaluate(()=>window.getConsensus.result.manifest.samples.length),2,'Imported files/result remain valid after splitter reset');
   await consensus.locator('#files').setInputFiles(path.join(output,'split-output/nap_demo_A.fq'));
   assert.equal(await consensus.evaluate(()=>window.napConsensus.state.provenance),null,'Disk input must not retain stale split provenance');
-  assert.equal(await consensus.locator('#txt-download').getAttribute('href'),null,'Input changes revoke the old TXT download');
+  assert.equal(await txtOutput.isVisible(),false,'Input changes hide the previous run’s downloads');
   await consensus.locator('#start').click();await consensus.locator('#cancel').click();
   await consensus.waitForFunction(()=>!window.getConsensus.busy);assert.match(await consensus.locator('#status').textContent(),/中止/);
   await consensus.locator('#start').click();await consensus.waitForFunction(()=>!window.getConsensus.busy && !!window.getConsensus.result);
   assert.equal(await consensus.evaluate(()=>window.getConsensus.result.manifest.samples[0].assigned),6);
+  await consensus.evaluate(sequence=>{
+    const reads=[12,12.1,12.9,11.99,10,null].map((quality,index)=>
+      `@quality_${index}${quality===null?'':` qs:f:${quality}`}\n${sequence}\n+\n${'I'.repeat(sequence.length)}\n`);
+    window.napConsensus.setFiles([new File(reads,'quality-threshold.fq')]);
+  },expected.samples[0].sequence);
+  await consensus.locator('input[name=minReadQuality]').fill('12');
+  await consensus.locator('#start').click();
+  await consensus.waitForFunction(()=>!window.getConsensus.busy && !!window.getConsensus.result);
+  const qualityRun=await consensus.evaluate(()=>window.getConsensus.result.manifest);
+  assert.equal(qualityRun.options.minReadQuality,12);
+  assert.equal(qualityRun.samples[0].clusterMode,'quality');
+  assert.equal(qualityRun.samples[0].skipped,3,'Reads below Q12 or lacking a header Q are excluded from quality clustering');
+  assert.equal(qualityRun.samples[0].assigned,6,'The final BLAST counts still include all six reads');
+  console.log('PASS user-selected Q12 clustering minimum, inclusive threshold and unchanged final read counts');
   await page.getByRole('tab',{name:/split-reads/}).click();
   await split.evaluate(async()=>{
     const {reverseComplement}=await import('./app/demultiplex-core.mjs');
@@ -372,26 +423,42 @@ try {
   await page.getByRole('tab',{name:/get-consensus/}).click();
   await consensus.evaluate(sequence=>{
     const alternative=[...sequence].map((base,index)=>index%20===0 ? 'TGCA'['ACGT'.indexOf(base)] : base).join('');
-    const inputs=[1,2].map(sample=>new File([[sequence,alternative].map((seq,variant)=>Array.from({length:variant ? 4 : 6},(_,read)=>`@test_${sample}_${variant}_${read}\n${seq}\n+\n${'I'.repeat(seq.length)}\n`).join('')).join('')],`pattern_${sample}.fq`));
+    const third=[...sequence].map((base,index)=>index%23===10 ? 'TGCA'['ACGT'.indexOf(base)] : base).join('');
+    const readsPerVariant=[[6,4,4],[9,6,6]];
+    const inputs=readsPerVariant.map((counts,sample)=>new File([[sequence,alternative,third].map((seq,variant)=>Array.from({length:counts[variant]},(_,read)=>`@test_${sample}_${variant}_${read}\n${seq}\n+\n${'I'.repeat(seq.length)}\n`).join('')).join('')],`pattern_${sample+1}.fq`));
     window.napConsensus.setFiles(inputs);
     document.querySelector('input[name=haplotypes]').checked=false;
   },expected.samples[0].sequence);
   await consensus.locator('#start').click();
   await consensus.waitForFunction(()=>!window.napConsensus.busy && !!window.napConsensus.result);
-  const merged=await consensus.evaluate(async()=>{
+  const readMerged=()=>consensus.evaluate(async()=>{
     const {rows,files,manifest}=window.napConsensus.result;
     const handoff=window.napConsensus.exportTable().file;
-    return {rows,summary:manifest.abundanceClustering,raw:await files.get('all.cnt.seq.qual.txt').text(),decisions:await files.get('all.cnt.seq.qual.decisions.tsv').text(),handoff:await handoff.text(),name:handoff.name,excel:[...new Uint8Array(await files.get('all.cnt.seq.qual.clust.xlsx').arrayBuffer())]};
+    return {rows,summary:manifest.abundanceClustering,execution:manifest.concurrency.abundance,raw:await files.get('all.cnt.seq.qual.txt').text(),decisions:await files.get('all.cnt.seq.qual.decisions.tsv').text(),handoff:await handoff.text(),name:handoff.name,excel:[...new Uint8Array(await files.get('all.cnt.seq.qual.clust.xlsx').arrayBuffer())]};
   });
-  assert.deepEqual(merged.summary,{applied:true,inputRows:2,clusters:1,mergedRows:1,exactTests:1,simulatedTests:0});
-  assert.deepEqual(merged.rows.map(row=>row.counts),[[10,10]]);
-  assert.deepEqual(merged.raw.trimEnd().split('\n').slice(1).map(line=>line.split('\t').slice(-2)),[['6','6'],['4','4']]);
+  const merged=await readMerged();
+  assert.deepEqual(merged.summary,{applied:true,inputRows:3,clusters:1,mergedRows:2,exactTests:2,simulatedTests:0});
+  assert.equal(merged.execution.fallback,false);
+  assert.equal(merged.execution.peak,merged.execution.limit===2 ? 2 : 0);
+  assert.deepEqual(merged.rows.map(row=>row.counts),[[14,21]]);
+  assert.deepEqual(merged.raw.trimEnd().split('\n').slice(1).map(line=>line.split('\t').slice(-2)),[['6','9'],['4','6'],['4','6']]);
   assert.match(merged.decisions,/\texact\tNA\t0\.01\tmerge\n/);
   assert.equal(merged.name,'all.cnt.seq.qual.clust.txt');
-  assert.match(merged.handoff,/\t10\t10\n$/);
-  assert.match(strFromU8(unzipSync(Uint8Array.from(merged.excel))['xl/worksheets/sheet1.xml']),/<c r="D2"><v>10<\/v><\/c><c r="E2"><v>10<\/v><\/c>/);
-  assert.match(await consensus.locator('#clustering-summary').textContent(),/2 → 1/);
-  console.log('PASS abundance clustering merges related sequences with matching profiles in the WASM pipeline, including Excel and annotation handoff');
+  assert.match(merged.handoff,/\t14\t21\n$/);
+  assert.match(strFromU8(unzipSync(Uint8Array.from(merged.excel))['xl/worksheets/sheet1.xml']),/<c r="D2"><v>14<\/v><\/c><c r="E2"><v>21<\/v><\/c>/);
+  assert.deepEqual((await consensus.locator('#counts thead th').allTextContents()).slice(2,-1),['pattern_1','pattern_2']);
+  assert.deepEqual(await consensus.locator('#counts-hit-summary > *').allTextContents(),['ヒットリード数（合計）','','14','21','35']);
+  assert.match(await consensus.locator('#clustering-summary').textContent(),/3 → 1/);
+  await consensus.locator('#parallel-mode').selectOption('manual');
+  await consensus.locator('input[name=parallelSamples]').fill('1');
+  await consensus.locator('#start').click();
+  await consensus.waitForFunction(()=>!window.napConsensus.busy && !!window.napConsensus.result);
+  const serial=await readMerged();
+  assert.equal(serial.execution.limit,1);
+  assert.deepEqual(serial.rows,merged.rows);
+  assert.equal(serial.decisions,merged.decisions);
+  assert.equal(serial.handoff,merged.handoff);
+  console.log('PASS abundance clustering gives identical rows, decision TSV and annotation handoff in serial and parallel runs');
   assert.deepEqual(errors,[]);
   assert.deepEqual(httpErrors,[],'All application and WASM resources must load');
   assert.ok(requests.every(request=>(request.url.startsWith(base+'/') || request.url.startsWith('blob:')) && request.method==='GET'),'Input data never leaves the browser or uses upload requests');

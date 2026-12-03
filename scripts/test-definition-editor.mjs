@@ -13,6 +13,16 @@ const expected=JSON.parse(await readFile(path.join(root,'public/examples/expecte
 const sequence=id=>primers.find(primer=>primer.name===id).sequence;
 const server=createServer();await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const base=`http://127.0.0.1:${server.address().port}`,channel=process.env.BROWSER_CHANNEL||'chrome';
+const inputFile=(name,text)=>({name,mimeType:'text/plain',buffer:Buffer.from(text)});
+async function chooseDefinition(page,frame,key,file,{overwrite=false}={}) {
+  if(overwrite) page.once('dialog',async dialog=>{
+    assert.equal(dialog.type(),'confirm');assert.match(dialog.message(),/上書き/);
+    await dialog.accept();
+  });
+  const fileChooser=page.waitForEvent('filechooser');
+  await frame.locator(`#import-${key}-file`).click();
+  await (await fileChooser).setFiles(file);
+}
 let browser;
 try {
   browser=await chromium.launch({channel,headless:true});
@@ -20,19 +30,33 @@ try {
   try {
     await importPage.goto(base);await importPage.waitForFunction(()=>window.nap?.state.split);
     const editor=importPage.frames().find(frame=>frame.url()===base+'/split-reads/');
+    const notice=editor.locator('#definition-import-status');
+    const forwardName=editor.getByRole('textbox',{name:'Forward 1 配列名',exact:true});
+    const forwardSequence=editor.getByRole('textbox',{name:'Forward 1 塩基配列',exact:true});
+    const reverseName=editor.getByRole('textbox',{name:'Reverse 1 配列名',exact:true});
+    let pickers=0;importPage.on('filechooser',()=>pickers++);
+    assert.equal(await editor.locator('#definition-editor').isVisible(),true);
+    assert.equal(await editor.locator('#mode-files, #mode-table').count(),0);
+    await editor.locator('#import-sample-file').click();
+    assert.match(await notice.textContent(),/Forward と Reverse.*1つ以上/);assert.equal(pickers,0);
+    await forwardSequence.fill(sequence('nap_demo_A_F'));await reverseName.fill('R_incomplete');
+    await editor.locator('#import-sample-file').click();
+    assert.match(await notice.textContent(),/Forward と Reverse.*1つ以上/);assert.equal(pickers,0,'A primer name alone does not open the sample picker');
+    await forwardSequence.fill('');await reverseName.fill('');
     const annotated=`>R_A Reverse optional description\n${sequence('nap_demo_A_R')}\n>F_A Forward\n${sequence('nap_demo_A_F')}\n>R_B reverse\n${sequence('nap_demo_B_R')}\n>F_B forward\n${sequence('nap_demo_B_F')}\n`;
-    await editor.locator('#primer-file').setInputFiles({name:'annotated-primers.fasta',mimeType:'text/plain',buffer:Buffer.from(annotated)});
-    assert.equal(await editor.locator('#sample-file').evaluate(input=>input.files.length),0);
-    assert.equal(await editor.locator('#mode-files').getAttribute('aria-selected'),'true');
     // Hold the File read so the test can inspect the UI before parsing finishes.
     await editor.evaluate(()=>{
-      const file=document.getElementById('primer-file').files[0],read=file.text.bind(file);
-      file.text=()=>new Promise(resolve=>{window.finishPrimerRead=async()=>resolve(await read());});
+      const read=File.prototype.text;
+      File.prototype.text=function() {
+        File.prototype.text=read;
+        return new Promise(resolve=>{window.finishPrimerRead=async()=>resolve(await read.call(this));});
+      };
     });
-    await editor.locator('#mode-table').click();
+    await chooseDefinition(importPage,editor,'primer',inputFile('annotated-primers.fasta',annotated));
     await editor.waitForFunction(()=>window.napDefinitions.loading);
-    assert.equal(await editor.locator('#definition-editor').isVisible(),false,'The table stays hidden until the selected FASTA has been imported');
-    assert.equal(await editor.locator('#mode-files').getAttribute('aria-selected'),'true');
+    assert.equal(await editor.locator('#definition-editor').isVisible(),true);
+    assert.equal(await editor.locator('#import-sample-file').isDisabled(),true);
+    assert.equal(await editor.locator('#sample-file').evaluate(input=>input.files.length),0);
     await editor.evaluate(()=>window.finishPrimerRead());
     await editor.waitForFunction(()=>!window.napDefinitions.loading && window.napDefinitions.mode==='table');
     for(const [direction,names] of [['Forward',['F_A','F_B']],['Reverse',['R_A','R_B']]]) {
@@ -46,12 +70,32 @@ try {
     }
     assert.deepEqual(await editor.locator('#sample-matrix thead th').allTextContents(),['Forward ↓ / Reverse →','R_A','R_B']);
     assert.equal(parseSamples(await editor.locator('#sample-preview').inputValue()).length,4);
-    assert.match(await editor.locator('#definition-status').textContent(),/ファイルを表に読み込みました/);
-    await editor.getByRole('textbox',{name:'Forward 1 配列名',exact:true}).fill('F_A_edited');
-    await editor.locator('#mode-files').click();await editor.locator('#mode-table').click();
-    assert.equal(await editor.getByRole('textbox',{name:'Forward 1 配列名',exact:true}).inputValue(),'F_A_edited','Returning to the same imported FASTA preserves table edits');
+    assert.match(await notice.textContent(),/annotated-primers.fasta.*表に読み込みました/);
+    await forwardName.fill('F_A_edited');
+    const primerDialog=importPage.waitForEvent('dialog'), primerClick=editor.locator('#import-primer-file').click();
+    const cancelPrimer=await primerDialog;
+    assert.match(cancelPrimer.message(),/プライマー配列を上書き/);assert.equal(pickers,1);
+    await cancelPrimer.dismiss();await primerClick;
+    assert.equal(await forwardName.inputValue(),'F_A_edited');assert.equal(pickers,1);
+    await forwardName.fill('F_A');
+    await chooseDefinition(importPage,editor,'sample',inputFile('partial.tsv','sample_A\tF_A\tR_A\t27\t280\nunknown\tF_missing\tR_B\t0\t0\n'));
+    await editor.waitForFunction(()=>!window.napDefinitions.loading);
+    assert.match(await notice.textContent(),/該当プライマーが見つからない1件.*unknown.*F_missing/);
+    assert.equal(await editor.locator('#sample-preview').inputValue(),'sample_A\tF_A\tR_A\t27\t280\n');
+    const sampleDialog=importPage.waitForEvent('dialog'), sampleClick=editor.locator('#import-sample-file').click();
+    const cancelSample=await sampleDialog;
+    assert.match(cancelSample.message(),/サンプル表を上書き/);assert.equal(pickers,2);
+    await cancelSample.dismiss();await sampleClick;
+    assert.equal(pickers,2);
+    await chooseDefinition(importPage,editor,'sample',inputFile('unmatched.tsv','unmatched\tF_missing\tR_missing\t0\t0\n'),{overwrite:true});
+    await editor.waitForFunction(()=>!window.napDefinitions.loading);
+    assert.match(await notice.textContent(),/元のサンプル表を保持/);
+    assert.equal(await editor.locator('#sample-preview').inputValue(),'sample_A\tF_A\tR_A\t27\t280\n');
+    await chooseDefinition(importPage,editor,'primer',inputFile('same-primers.fasta',annotated),{overwrite:true});
+    await editor.waitForFunction(()=>!window.napDefinitions.loading);
+    assert.equal(await editor.locator('#sample-preview').inputValue(),'sample_A\tF_A\tR_A\t27\t280\n');
     await importPage.screenshot({path:path.join(output,'primer-prefill.png'),fullPage:true});
-    console.log('PASS annotated FASTA alone fills both primer tables and sample axes before the editor opens, preserving sequences and subsequent edits');
+    console.log('PASS default table, independent imports, pre-picker checks and overwrite cancellation, missing primer warnings and preserved sample links');
   } finally {await importPage.close();}
   const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[],httpErrors=[];
   page.setDefaultTimeout(120000);
@@ -69,9 +113,7 @@ try {
     return !input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
   },text);
   await split.locator('#fastq-files').setInputFiles(['raw-A.fastq.gz','raw-B.fastq.gz'].map(name=>path.join(root,'public/examples',name)));
-  await split.locator('#mode-table').click();
   assert.equal(await split.locator('#definition-editor').isVisible(),true);
-  assert.equal(await split.locator('#definition-files').isVisible(),false);
   for(const id of ['forward-primers','reverse-primers'])assert.equal(await split.locator(`#${id} thead th`).count(),2);
   assert.equal(await paste(name('Forward',1),`F_initial   ${sequence('nap_demo_A_F')}`),true,'A single space-separated pair is handled by the editor');
   assert.equal(await name('Forward',1).inputValue(),'F_initial');
@@ -156,15 +198,14 @@ try {
     return parseFloat(frame.style.height)>=frame.contentDocument.body.getBoundingClientRect().height;
   });
   console.log('PASS two-column primer grids, tab/space bulk paste with automatic rows, omit option, live renamed axes, preserved sample cells/lengths, annotated downloads and mobile layout');
-  await split.locator('#mode-files').click();
-  await split.locator('#primer-file').setInputFiles(path.join(output,'primer.fasta'));
-  await split.locator('#sample-file').setInputFiles(path.join(output,'sample.txt'));
-  await split.waitForFunction(()=>!window.napDefinitions.loading && window.napDefinitions.mode==='table');
-  assert.equal(await split.locator('#mode-table').getAttribute('aria-selected'),'true');
+  await chooseDefinition(page,split,'primer',path.join(output,'primer.fasta'),{overwrite:true});
+  await split.waitForFunction(()=>!window.napDefinitions.loading);
+  await chooseDefinition(page,split,'sample',path.join(output,'sample.txt'),{overwrite:true});
+  await split.waitForFunction(()=>!window.napDefinitions.loading);
   assert.deepEqual(await split.evaluate(()=>window.napDefinitions.export()),definitions,'Saved files round-trip through the visible editor');
   await split.locator('#split').click();
   assert.equal(await name('Forward',1).isDisabled(),true);
-  assert.equal(await split.locator('#mode-files').isDisabled(),true);
+  assert.equal(await split.locator('#import-primer-file').isDisabled(),true);
   assert.equal(await split.locator('#save-primer-fasta').isDisabled(),true);
   await split.waitForFunction(()=>!window.napSplit.state.busy);
   assert.equal(await split.locator('#status').textContent(),'完了');
@@ -181,14 +222,15 @@ try {
   assert.deepEqual(result.manifest.samples.map(sample=>sample.assigned),[6,6]);
   assert.deepEqual(result.sequences.sort(),expected.samples.map(sample=>sample.sequence).sort());
   console.log('PASS generated FASTA/sample.txt -> actual BLAST split 12 reads -> two consensus representatives');
-  await page.getByRole('tab',{name:/split-reads/}).click();await split.locator('#mode-files').click();
-  await split.locator('#primer-file').setInputFiles(path.join(root,'public/examples/primer.fa'));
-  await split.locator('#sample-file').setInputFiles(path.join(root,'public/examples/sample.txt'));
-  await split.waitForFunction(()=>!window.napDefinitions.loading && window.napDefinitions.mode==='table');
+  await page.getByRole('tab',{name:/split-reads/}).click();
+  await chooseDefinition(page,split,'primer',path.join(root,'public/examples/primer.fa'),{overwrite:true});
+  await split.waitForFunction(()=>!window.napDefinitions.loading);
+  await chooseDefinition(page,split,'sample',path.join(root,'public/examples/sample.txt'),{overwrite:true});
+  await split.waitForFunction(()=>!window.napDefinitions.loading);
   assert.equal(await name('Forward',1).inputValue(),'nap_demo_A_F');
   assert.equal(await name('Reverse',1).inputValue(),'nap_demo_A_R');
   assert.equal(await cell(0,0).inputValue(),'nap_demo_A');
   assert.deepEqual(errors,[]);assert.deepEqual(httpErrors,[]);
-  await writeFile(path.join(output,'definition-editor-report.json'),JSON.stringify({testedAt:new Date().toISOString(),browser:browser.version(),definitions,split:run.summary,consensus:result.manifest,errors,httpErrors,checks:['Forward/Reverse grids','tab/space two-column primer paste','automatic primer rows and matrix axes','single-pair and sequence-cell paste','Excel rectangular sample paste','live renamed axes','stable sample assignment','per-pair lengths','FASTA direction annotations','sample.txt download','file round trip','unannotated FASTA direction inference','busy input protection','actual WASM splitting and consensus','desktop/mobile layout']},null,2)+'\n');
-  console.log('PASS automatic table opening on file selection, saved-file import and unannotated FASTA direction inference from sample.txt');
+  await writeFile(path.join(output,'definition-editor-report.json'),JSON.stringify({testedAt:new Date().toISOString(),browser:browser.version(),definitions,split:run.summary,consensus:result.manifest,errors,httpErrors,checks:['default Forward/Reverse grids','tab/space two-column primer paste','automatic primer rows and matrix axes','single-pair and sequence-cell paste','Excel rectangular sample paste','live renamed axes','stable sample assignment','per-pair lengths','FASTA direction annotations','sample.txt download','independent file round trip','overwrite confirmation before chooser','sample primer precondition and unmatched warning','unannotated FASTA direction inference','busy input protection','actual WASM splitting and consensus','desktop/mobile layout']},null,2)+'\n');
+  console.log('PASS independently imported saved files and demo FASTA with directions inferred from names');
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

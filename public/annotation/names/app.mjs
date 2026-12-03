@@ -245,7 +245,13 @@ $('save-xlsx').addEventListener('click', async () => {
   updateControls();
   exportStatus('Excelファイルを作成しています…');
   try {
-    workbook = await runWorker({ workbook: result.blob, inputFileName, rowCount: result.rowCount, napCountWidth: result.napCountWidth });
+    workbook = await runWorker({
+      workbook: result.blob,
+      inputFileName,
+      rowCount: result.rowCount,
+      napCountWidth: result.napCountWidth,
+      excelColumnOrder: result.excelColumnOrder,
+    });
     workbook.blob = asBlob(workbook.blob);
     download(workbook.blob, 'xlsx');
     if (workbook.warnings?.length) exportStatus(workbook.warnings.join('\n'), 'warning');

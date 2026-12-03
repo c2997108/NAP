@@ -1,10 +1,9 @@
 import { DefinitionModel, directions, parsePrimerClipboard, isSequenceText } from './definition-model.mjs';
 import { isDefinitionName } from './demultiplex-core.mjs';
 
-export function createDefinitionEditor({ getFiles, saveBlob, onAvailabilityChanged = () => {} }) {
+export function createDefinitionEditor({ saveBlob, onAvailabilityChanged = () => {} }) {
   const $ = id => document.getElementById(id), model = new DefinitionModel();
-  let mode = 'files', busy = false, loading = false, importToken = 0, matrixSignature = '';
-  let importedFiles;
+  let busy = false, loading = false, importToken = 0, matrixSignature = '';
   const warnedCells = new Set();
   let invalidCells = new Map();
   let duplicateCells = new Map(), rendering = false;
@@ -12,6 +11,13 @@ export function createDefinitionEditor({ getFiles, saveBlob, onAvailabilityChang
   const sequenceWarning = '塩基配列には半角アルファベット（A-Z、a-z）だけを使用できます。数字、記号、空白、日本語などは使用できません。';
   const bodies = { Forward: $('forward-primers').querySelector('tbody'), Reverse: $('reverse-primers').querySelector('tbody') };
   function message(text, error = false) { $('definition-status').textContent = text; $('definition-status').classList.toggle('error', error); }
+  function importMessage(text, level) {
+    const status = $('definition-import-status');
+    status.textContent = text;
+    status.hidden = !text;
+    status.classList.toggle('error', level === 'error');
+    status.classList.toggle('definition-duplicate-warning', level === 'warning');
+  }
   function cellKey(input) {
     const td = input.closest('td'), row = input.closest('tr');
     return `${row.dataset.primerId || `${td.dataset.forwardId}/${td.dataset.reverseId}`}/${input.dataset.field}`;
@@ -73,7 +79,7 @@ export function createDefinitionEditor({ getFiles, saveBlob, onAvailabilityChang
       // Paint the warning cells before showing one popup for the whole edit/paste.
       requestAnimationFrame(() => setTimeout(() => {
         const remaining = newlyInvalid.map(([key]) => ({ key, ...invalidCells.get(key) })).filter(({ key, input }) => input && !warnedCells.has(key));
-        if (!remaining.length || mode !== 'table') return;
+        if (!remaining.length) return;
         remaining.forEach(({ key }) => warnedCells.add(key));
         const labels = remaining.slice(0, 8).map(({ label }) => label).join('\n');
         const warnings = [...new Set(remaining.map(({ warning }) => warning))].join('\n');
@@ -83,46 +89,7 @@ export function createDefinitionEditor({ getFiles, saveBlob, onAvailabilityChang
   }
   function availability() {
     $('definition-fields').disabled = busy || loading;
-    for (const id of ['mode-files', 'mode-table']) $(id).disabled = busy || loading;
     onAvailabilityChanged();
-  }
-  function setMode(value, focus = false) {
-    if (!['files', 'table'].includes(value)) throw Error('入力方法が不正です。');
-    mode = value;
-    $('definition-files').hidden = mode !== 'files'; $('definition-editor').hidden = mode !== 'table'; $('definition-table-info').hidden = mode !== 'table';
-    for (const key of ['files', 'table']) {
-      const button = $(`mode-${key}`), selected = mode === key;
-      button.setAttribute('aria-selected', String(selected)); button.tabIndex = selected ? 0 : -1;
-    }
-    if (focus) $(`mode-${mode}`).focus();
-    refresh();
-  }
-  function scrollToTable() {
-    // Let the containing iframe resize after the editor becomes visible.
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (mode !== 'table') return;
-      $('definition-editor').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
-    }));
-  }
-  async function selectMode(value, focus = false, scroll = false) {
-    if (busy || loading) return;
-    const { primerFile, sampleFile } = getFiles();
-    let imported;
-    if (value === 'table' && primerFile && (primerFile !== importedFiles?.primerFile || sampleFile !== importedFiles?.sampleFile)) {
-      imported = await importFiles();
-      if (!imported) return;
-    }
-    setMode(value, focus);
-    if (imported) message(imported.message || imported.error, !imported.success);
-    if (value === 'table' && scroll) scrollToTable();
-  }
-  for (const value of ['files', 'table']) {
-    $(`mode-${value}`).onclick = () => selectMode(value, false, true);
-    $(`mode-${value}`).onkeydown = event => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault(); if (busy || loading) return;
-      void selectMode(event.key === 'Home' ? 'files' : event.key === 'End' ? 'table' : mode === 'files' ? 'table' : 'files', true);
-    };
   }
   function primerRows(direction) {
     const body = bodies[direction]; body.replaceChildren();
@@ -295,35 +262,64 @@ export function createDefinitionEditor({ getFiles, saveBlob, onAvailabilityChang
     try { await saveBlob(new Blob([content()], { type: 'text/plain;charset=utf-8' }), filename); message(`${filename} を保存しました。`); }
     catch (error) { message(error.message, true); }
   };
-  async function importFiles({ openTable = false } = {}) {
+  async function importFiles({ primerFile, sampleFile }) {
     if (busy || loading) return;
-    const token = ++importToken; loading = true; availability(); message('ファイルを読み込んでいます…');
+    const token = ++importToken; loading = true; availability(); importMessage('ファイルを読み込んでいます…');
     try {
-      const { primerFile, sampleFile } = getFiles();
-      if (!primerFile) throw Error('「ファイルを選択」で primer FASTA を指定してから、表に読み込んでください。');
-      const [primerText, sampleText] = await Promise.all([primerFile.text(), sampleFile ? sampleFile.text() : '']);
+      if (!primerFile && sampleFile) model.sampleImportPrimers();
+      const [primerText, sampleText] = await Promise.all([primerFile?.text(), sampleFile?.text()]);
       if (token !== importToken) return;
-      const { forwardDefaults } = model.import(primerText, sampleText); redraw();
-      importedFiles = { primerFile, sampleFile };
-      const individual = [...model.cells.values()].some(cell => cell.customLength);
-      $('show-cell-lengths').checked = individual; $('sample-matrix').classList.toggle('show-cell-lengths', individual);
-      if (openTable) { setMode('table'); scrollToTable(); }
-      const fallback = forwardDefaults.length ? ` 方向を判定できない${forwardDefaults.length}配列をForwardに配置しました: ${forwardDefaults.slice(0, 8).join('、')}${forwardDefaults.length > 8 ? '…' : ''}。` : '';
-      const text = `ファイルを表に読み込みました。名前・配列・サンプル名を編集できます。${fallback}`;
-      message(text);
+      const warnings = [];
+      let text;
+      if (primerFile) {
+        const { forwardDefaults, removedSamples } = sampleFile ? model.import(primerText, sampleText) : model.replacePrimers(primerText);
+        text = `${primerFile.name}${sampleFile ? ` と ${sampleFile.name}` : ''} を表に読み込みました。`;
+        if (forwardDefaults.length) warnings.push(`方向を判定できない${forwardDefaults.length}配列をForwardに配置しました（${forwardDefaults.slice(0, 8).join('、')}${forwardDefaults.length > 8 ? '…' : ''}）。`);
+        if (removedSamples) warnings.push(`対応するプライマーがなくなった${removedSamples}セルの入力を削除しました。`);
+      } else {
+        const { count, unmatched } = model.importSamples(sampleText);
+        text = count ? `${sampleFile.name} から${count}件をサンプル表に読み込みました。` : `${sampleFile.name} で一致するプライマー対が見つからなかったため、元のサンプル表を保持しました。`;
+        if (unmatched.length) {
+          const examples = unmatched.slice(0, 8).map(({ name, forward, reverse }) => `${name}（${[forward && `Forward ${forward}`, reverse && `Reverse ${reverse}`].filter(Boolean).join('、')}）`);
+          warnings.push(`該当プライマーが見つからない${unmatched.length}件は読み込めませんでした。${examples.join('、')}${unmatched.length > 8 ? '…' : ''}`);
+        }
+      }
+      $('empty-sample-names').value = model.emptyNames;
+      if (sampleFile && [...model.cells.values()].some(cell => cell.customLength)) {
+        $('show-cell-lengths').checked = true;
+        $('sample-matrix').classList.add('show-cell-lengths');
+      }
+      redraw();
+      importMessage([text, ...warnings].join('\n'), warnings.length ? 'warning' : undefined);
       return { success: true, message: text };
     } catch (error) {
-      if (token === importToken) { message(error.message, true); return { success: false, error: error.message }; }
+      if (token === importToken) { importMessage(error.message, 'error'); return { success: false, error: error.message }; }
     }
     finally { if (token === importToken) { loading = false; availability(); } }
   }
-  $('import-definitions').onclick = () => importFiles();
+  for (const key of ['primer', 'sample']) {
+    const input = $(`${key}-file`);
+    $(`import-${key}-file`).onclick = () => {
+      if (busy || loading) return;
+      const primer = key === 'primer';
+      if (!primer) try { model.sampleImportPrimers(); }
+      catch (error) { importMessage(error.message, 'error'); return; }
+      const hasValues = primer ? directions.some(direction => model.active(direction).length) :
+        [...model.cells.values()].some(cell => cell.name || cell.min || cell.max || cell.customLength);
+      const overwrite = primer ? '入力済みのプライマー配列を上書きします。対応するプライマー名がなくなるサンプル表の入力も削除されます。ファイルを選択しますか？' :
+        '入力済みのサンプル表を上書きします。ファイルを選択しますか？';
+      if (hasValues && !window.confirm(overwrite)) return;
+      input.value = '';
+      input.click();
+    };
+    input.onchange = () => { if (input.files[0]) void importFiles({ [`${key}File`]: input.files[0] }); };
+  }
   redraw();
   return {
-    get mode() { return mode; }, get loading() { return loading; },
-    setMode, importFiles,
+    get mode() { return 'table'; }, get loading() { return loading; },
+    importFiles,
     setBusy(value) { busy = value; availability(); },
     export() { if (loading) throw Error('入力ファイルの読込み完了を待ってください。'); return model.export(); },
-    cancelImport() { importToken++; loading = false; availability(); },
+    cancelImport() { importToken++; if (loading) importMessage('ファイルの読込みを中止しました。'); loading = false; availability(); },
   };
 }

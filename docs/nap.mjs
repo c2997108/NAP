@@ -67,7 +67,6 @@ function updateControls() {
   const annotationTable=annotationState?.table;
   const canTransferAnnotation=!!annotationTable && !annotationState.busy && !!namesState && !namesState.busy;
   $('transfer-annotation').disabled=!canTransferAnnotation;
-  if(stageActions['open-names'])stageActions['open-names'].disabled=!canTransferAnnotation;
   $('annotation-output-summary').textContent=annotationTable
     ? `${annotationTable.name} · ${annotationTable.groups} 分類グループ · ${annotationTable.samples} サンプル`
     : 'ステップ3が完了すると、分類グループ別集計表を渡せます。';
@@ -174,7 +173,7 @@ $('transfer-annotation').onclick=transferAnnotation;
 const connections=[
   ['split-reads','nap:split-state',refreshOutputs,'open-consensus',openConsensus],
   ['get-consensus','nap:consensus-state',updateControls,'open-annotation',transferConsensus],
-  ['annotation','nap:annotation-state',updateControls,'open-names',transferAnnotation],
+  ['annotation','nap:annotation-state',updateControls],
   ['names','nap:names-state',updateControls],
 ];
 for(const [stage,event,refresh,actionId,onNext] of connections) {
@@ -185,8 +184,7 @@ for(const [stage,event,refresh,actionId,onNext] of connections) {
     }
     if(frame.contentDocument.body.dataset.napConnected)return;
     frame.contentDocument.body.dataset.napConnected='true';
-    // Keep the handoff beside the engine's run controls. Standalone engines
-    // leave this action hidden because there is no next tab to open.
+    // Show the next-stage action when the engine is embedded.
     if(actionId) {
       const button=frame.contentDocument.getElementById(actionId);
       stageActions[actionId]=button;button.hidden=false;button.onclick=onNext;
