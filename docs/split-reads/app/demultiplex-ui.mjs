@@ -63,7 +63,20 @@ function inputInfo() {
   $('fastq-info').textContent = fastqFiles.length ? fastqFiles.map(file => `${file.name} (${size(file.size)})`).join(' / ') : 'ファイルを選択してください。';
 }
 $('fastq-files').onchange = event => { fastqFiles = [...event.target.files]; inputInfo(); };
-function getOptions() { return { task: $('task').value, primerCoverage: +$('primer-coverage').value, primerIdentity: +$('primer-identity').value, barcodeCoverage: +$('barcode-coverage').value, barcodeIdentity: +$('barcode-identity').value, batchSize: +$('batch-size').value, parallelMode: $('parallel-mode').value, concurrency: +$('concurrency').value, expand: $('expand').checked, suppressChimeras: $('suppress-chimeras').checked }; }
+function getOptions() {
+  return {
+    task: $('task').value,
+    primerCoverage: $('primer-coverage').valueAsNumber / 100,
+    primerIdentity: +$('primer-identity').value,
+    barcodeCoverage: $('barcode-coverage').valueAsNumber / 100,
+    barcodeIdentity: +$('barcode-identity').value,
+    batchSize: +$('batch-size').value,
+    parallelMode: $('parallel-mode').value,
+    concurrency: +$('concurrency').value,
+    expand: $('expand').checked,
+    suppressChimeras: $('suppress-chimeras').checked,
+  };
+}
 async function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = name; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
@@ -141,7 +154,7 @@ $('load-test').onclick = async () => {
   } catch (error) { if (token === generation) { status('エラー', true); log(error.message); } }
   finally { if (token === generation) setBusy(false); }
 };
-$('test-settings').onclick = () => { $('task').value = 'blastn'; $('barcode-identity').value = '80'; $('barcode-coverage').value = '0.9'; status('テスト用設定'); log('テスト用設定: -task blastn / バーコード一致率80% / 被覆率90%。入力に応じて条件を確認してください。'); };
+$('test-settings').onclick = () => { $('task').value = 'blastn'; $('barcode-identity').value = '80'; $('barcode-coverage').value = '90'; status('テスト用設定'); log('テスト用設定: -task blastn / バーコード一致率80% / 被覆率90%。入力に応じて条件を確認してください。'); };
 
 definitionEditor = createDefinitionEditor({ saveBlob, onAvailabilityChanged: syncControls });
 window.napDefinitions = definitionEditor;

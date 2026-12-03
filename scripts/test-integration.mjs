@@ -52,9 +52,14 @@ async function checkSavedPage(name,html,archive,kind) {
       assert.equal(await page.locator('#saved-primer').textContent(),strFromU8(archive['primer.fa']));
       assert.equal(await page.locator('#saved-sample').textContent(),strFromU8(archive['sample.txt']));
       assert.equal(await page.locator('#saved-options tr').filter({hasText:'1バッチのリード数'}).locator('td').last().textContent(),'2','Report retains run conditions after UI edits');
+      assert.equal(await page.locator('#saved-options tr').filter({hasText:'プライマー被覆率'}).locator('td').last().textContent(),'61%');
+      assert.equal(await page.locator('#saved-options tr').filter({hasText:'バーコード被覆率'}).locator('td').last().textContent(),'91%');
     } else {
       await page.waitForFunction(()=>document.querySelector('#alignment canvas')?.width>0);
       assert.equal(await page.locator('#counts tbody tr').count(),2);
+      for(const [label,value] of [['初回クラスタリングの同一率','96.5%'],['2回目クラスタリングの同一率','98%'],['全サンプル統合の同一率','99%'],['BLAST 最小同一率','70%']]) {
+        assert.equal(await page.locator('#saved-options tr').filter({hasText:label}).locator('td').last().textContent(),value);
+      }
       const first=await page.locator('.sequence-link').first().textContent();
       await page.locator('.sequence-link').first().click();
       assert.equal(await page.getByLabel('アラインメントを選択').inputValue(),first);
@@ -88,6 +93,10 @@ try {
   assert.equal(await page.locator('#transfer-selected').isDisabled(),true);
   assert.equal(await consensus.locator('input[name=minReads]').inputValue(),'3');
   assert.equal(await consensus.locator('input[name=minReadQuality]').inputValue(),'10');
+  const consensusRates=[['firstIdentity','97','96.5',0.965],['secondIdentity','99','98',0.98],['allIdentity','100','99',0.99],['blastIdentity','90','70',0.7]];
+  for(const [name,defaultPercent] of consensusRates) assert.equal(await consensus.locator(`input[name=${name}]`).inputValue(),defaultPercent);
+  assert.equal(await split.locator('#primer-coverage').inputValue(),'60');
+  assert.equal(await split.locator('#barcode-coverage').inputValue(),'90');
   const cores=await consensus.evaluate(()=>navigator.hardwareConcurrency || 2);
   for(const [frame,field] of [[split,'#concurrency'],[consensus,'input[name=parallelSamples]']]) {
     await page.getByRole('tab',{name:frame===split?/split-reads/:/get-consensus/}).click();
@@ -106,6 +115,8 @@ try {
   await page.getByRole('tab',{name:/split-reads/}).click();
   await split.locator('#load-test').click();
   await split.waitForFunction(()=>!document.getElementById('split').disabled);
+  await split.locator('#primer-coverage').fill('61');
+  await split.locator('#barcode-coverage').fill('91');
   await split.locator('#batch-size').fill('2');
   const submittedDefinitions=await split.evaluate(()=>window.napDefinitions.export());
   await split.evaluate(()=>{
@@ -119,6 +130,8 @@ try {
   await split.locator('#split').click();
   await split.waitForFunction(()=>window.napSplit.state.files.length===2 && !window.napSplit.state.busy);
   const splitReport=await split.evaluate(async()=>JSON.parse(await (await window.demultiplexer.readFile('run.json')).text()));
+  assert.equal(splitReport.options.primerCoverage,0.61);
+  assert.equal(splitReport.options.barcodeCoverage,0.91);
   assert.equal(splitReport.summary.totalReads,12);assert.equal(splitReport.summary.segments,12);
   assert.equal(splitReport.summary.assignedReads,12);assert.equal(splitReport.summary.samples.length,2);
   assert.equal(splitReport.execution.maxActiveFiles,2);assert.equal(splitReport.execution.requested,cores);assert.equal(splitReport.execution.parallelMode,'auto');
@@ -183,6 +196,8 @@ try {
   assert.equal(strFromU8(splitAllArchive['sample.txt']),submittedDefinitions.sampleText);
   for(const [name,text] of Object.entries(splitFiles))assert.equal(strFromU8(splitAllArchive[`output/${name}`]),text);
   await checkSavedPage('split-all',strFromU8(splitAllArchive['split-barcode-results.html']),splitAllArchive,'split');
+  await split.locator('#primer-coverage').fill('60');
+  await split.locator('#barcode-coverage').fill('90');
   await split.locator('#batch-size').fill('2');
   console.log('PASS Results Download saves the complete split ZIP; both archive layouts include submitted definitions and offline HTML');
   await split.locator('#open-consensus').click();
@@ -269,6 +284,7 @@ try {
   await consensus.waitForFunction(()=>window.napConsensus.inputs.length===2 && !window.getConsensus.result);
   const transferred=await consensus.evaluate(async()=>Object.fromEntries(await Promise.all(window.napConsensus.inputs.map(async file=>[file.name,await file.text()]))));
   assert.deepEqual(transferred,splitFiles);
+  for(const [name,,percent] of consensusRates) await consensus.locator(`input[name=${name}]`).fill(percent);
   await consensus.locator('input[name=batchSize]').fill('2');
   await consensus.evaluate(()=>{
     window.consensusProgressHistory=[];
@@ -323,6 +339,11 @@ try {
   await checkSavedPage('get-consensus',strFromU8(archive['get-consensus-results.html']),archive,'consensus');
   console.log('PASS saved consensus results HTML: offline counts, run options, sequence selection/zoom, alignments and valid local output links');
   const manifest=JSON.parse(strFromU8(archive['run.json']));assert.equal(manifest.nap.selectedFiles.length,2);
+  for(const [name,defaultPercent,,fraction] of consensusRates) {
+    assert.equal(manifest.options[name],fraction);
+    await consensus.locator(`input[name=${name}]`).fill(defaultPercent);
+  }
+  console.log('PASS percentage inputs and saved HTML use percent units; run.json preserves fractional thresholds');
   console.log('PASS full WASM consensus pipeline: two representatives, [6,0]/[0,6] counts, ZIP/Excel/viewer/provenance');
   await page.screenshot({path:path.join(output,'nap-consensus-desktop.png'),fullPage:true});
   await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(output,'nap-consensus-mobile.png'),fullPage:true});

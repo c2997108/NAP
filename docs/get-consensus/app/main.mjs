@@ -70,6 +70,7 @@ function options() {
   for(const [key,value] of Object.entries(defaults)) {
     const field=data.get(key);
     out[key]=typeof value==='boolean'?data.has(key):typeof value==='number'?(field ? Number(field) : NaN):field;
+    if(form.elements.namedItem(key)?.hasAttribute('data-percent-input')) out[key]/=100;
   }
   return validateOptions(out);
 }

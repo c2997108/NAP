@@ -19,9 +19,9 @@
     <section class="card"><h2><span class="step">2</span>判定条件</h2>
       <label for="task">BLAST 検索モード</label><select id="task"><option value="megablast">megablast · 元スクリプトの既定値</option><option value="blastn">blastn · ミスマッチに対する感度を上げる</option></select>
       <div class="option-grid">
-        <label>プライマー被覆率<input id="primer-coverage" type="number" min="0.01" max="1" step="0.01" value="0.6"></label>
+        <label>プライマー被覆率 (%)<input id="primer-coverage" type="number" min="1" max="100" step="1" value="60"></label>
         <label>プライマー一致率 (%)<input id="primer-identity" type="number" min="0" max="100" step="1" value="80"></label>
-        <label>バーコード被覆率<input id="barcode-coverage" type="number" min="0.01" max="1" step="0.01" value="0.9"></label>
+        <label>バーコード被覆率 (%)<input id="barcode-coverage" type="number" min="1" max="100" step="1" value="90"></label>
         <label>バーコード一致率 (%)<input id="barcode-identity" type="number" min="0" max="100" step="1" value="90"></label>
       </div>
       <div class="option-grid"><label>1バッチのリード数<input id="batch-size" type="number" min="1" max="10000" step="1" value="300"></label><label>同時処理ファイル／バッチ数<select id="parallel-mode" aria-label="並列数の設定方法"><option value="auto">CPUコア数から自動</option><option value="manual">手動で指定</option></select><input id="concurrency" type="number" min="1" step="1" value="8" readonly><small id="parallel-hint" class="hint"></small></label></div>
