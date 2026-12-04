@@ -75,6 +75,7 @@ export function validateManifest(manifest) {
   return manifest;
 }
 export async function referenceFile(spec, source, signal) {
+  signal?.throwIfAborted();
   let file;
   if (source.files) file = source.files.find(file => file.name === spec.url);
   else {
@@ -83,13 +84,30 @@ export async function referenceFile(spec, source, signal) {
     file = new File([await response.blob()], spec.url);
   }
   if (!file) throw Error(`参照DBのファイルが見つかりません: ${spec.url}`);
-  const bytes = await file.arrayBuffer(), digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(value => value.toString(16).padStart(2, '0')).join('');
+  signal?.throwIfAborted();
+  const bytes = await file.arrayBuffer();
+  signal?.throwIfAborted();
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(value => value.toString(16).padStart(2, '0')).join('');
+  signal?.throwIfAborted();
   if (digest !== spec.sha256) throw Error(`参照DBのSHA-256が一致しません: ${spec.url}`);
   return file;
 }
 export async function referenceBytes(spec, source, signal) {
   const file = await referenceFile(spec, source, signal);
-  const bytes = spec.compression === 'gzip' ? new Uint8Array(await new Response(file.stream().pipeThrough(gzipTransform(file))).arrayBuffer()) : new Uint8Array(await file.arrayBuffer());
+  const bytes = spec.compression === 'gzip' ? new Uint8Array(await new Response(file.stream().pipeThrough(gzipTransform(file), { signal })).arrayBuffer()) : new Uint8Array(await file.arrayBuffer());
+  signal?.throwIfAborted();
   if (bytes.length !== spec.bytes) throw Error(`参照DBのサイズが一致しません: ${spec.url}`);
   return bytes;
+}
+
+export function referenceWorkingBytes(shard) {
+  let retained = 0, extra = 0;
+  for (const { bytes, packedBytes = bytes } of shard.files) {
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(packedBytes) || packedBytes < 0) return Infinity;
+    // One file at a time, with room for packed data, hashing, and the
+    // temporary buffers used to assemble the decoded stream.
+    extra = Math.max(extra, packedBytes * 2 + bytes * 2);
+    retained += bytes;
+  }
+  return retained + extra;
 }

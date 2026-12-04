@@ -1,6 +1,6 @@
 import { ConsensusTools } from '../../get-consensus/tool-client.mjs';
 import { defaults, validateOptions, parseTable, parseBlast, HitPool, filterHits, annotate, taxTable, UPSTREAM_COMMIT, MAX_TARGETS } from './core.mjs';
-import { inspectFasta, fastaShards, readTaxonomy, validateManifest, referenceBytes, referenceFile } from './reference.mjs';
+import { inspectFasta, fastaShards, readTaxonomy, validateManifest, referenceBytes, referenceFile, referenceWorkingBytes } from './reference.mjs';
 import { annotationWorkbook } from './workbook.mjs';
 import { annotationResultPage } from './result-page.mjs';
 import { addAnnotationJapaneseNames, annotationGroupHeaders, annotationGroupValues, annotationJapaneseHeaders, annotationJapaneseValues, loadJapaneseNames } from './japanese-names.mjs';
@@ -26,6 +26,7 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
   const initialPlan = parallelPlan(o, { inputBytes: input.tableFile.size, retainedBytes: input.retainedBytes, groups: table.rows.length }, environment);
   const initialWidth = initialPlan.limit, requested = initialPlan.requested;
   const batches = queryGroups(table.rows, o.batchSize, initialWidth), totalQueryBases = batches.reduce((sum, batch) => sum + batch.bases, 0);
+  const maxQueryBases = batches.reduce((max, batch) => Math.max(max, batch.bases), 0);
   const budget = { limit: requested, memoryRetries: 0 };
   const concurrency = { requested, parallelMode: initialPlan.parallelMode, cores: initialPlan.cores, processorSource: initialPlan.processorSource, peak: 0, finalLimit: 1, memoryRetries: 0, sharedReference: false };
   let completedBases = 0;
@@ -50,9 +51,36 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
     shards = manifest.shards;
   }
   const searchFraction = () => .02 + .91 * completedBases / (info.volumes * totalQueryBases);
-  async function search(db, name, args, consume, phase, detail, subjects) {
-    const dbBytes = Object.values(db).reduce((sum, bytes) => sum + bytes.byteLength, 0);
-    const plan = parallelPlan(o, { referenceBytes: dbBytes, inputBytes: input.tableFile.size, retainedBytes: input.retainedBytes, maxQueryBases: batches.reduce((max, batch) => Math.max(max, batch.bases), 0), groups: batches.length }, environment);
+  const searchPlan = db => parallelPlan(o, {
+    referenceBytes: Object.values(db).reduce((sum, bytes) => sum + bytes.byteLength, 0), inputBytes: input.tableFile.size,
+    retainedBytes: input.retainedBytes, maxQueryBases, groups: batches.length,
+  }, environment);
+  let shardIndex = 0, prefetchedVolumes = 0, lookahead, allowLookahead = true;
+  const cancelLookahead = reason => {
+    if (!lookahead) return;
+    lookahead.controller.abort(reason);
+    lookahead.db = undefined;
+  };
+  const abortLookahead = () => cancelLookahead(signal.reason);
+  const stopLookaheadForMemory = () => { allowLookahead = false; cancelLookahead(); };
+  async function loadShard(shard, loadSignal) {
+    const db = {};
+    for (const spec of shard.files) db[spec.name] = await referenceBytes(spec, source, loadSignal);
+    return db;
+  }
+  function startLookahead(nextShard, plan) {
+    if (!allowLookahead || !nextShard?.files.some(spec => spec.compression === 'gzip')) return;
+    signal?.throwIfAborted();
+    const workers = Math.min(plan.limit, budget.limit);
+    const spareBytes = (plan.budgetMB - plan.reservedMB - workers * plan.estimatedWorkerMB) * 1024 * 1024;
+    if (referenceWorkingBytes(nextShard) > spareBytes) return;
+    const job = lookahead = { controller: new AbortController() };
+    // Capture failures now and propagate them only when this volume is needed.
+    job.done = loadShard(nextShard, job.controller.signal).then(db => {
+      if (!job.controller.signal.aborted) job.db = db;
+    }, error => { job.error = error; });
+  }
+  async function search(db, name, args, consume, phase, detail, subjects, plan = searchPlan(db)) {
     const limit = Math.min(plan.limit, budget.limit);
     Object.assign(concurrency, { finalLimit: limit, memoryMode: plan.mode, budgetSource: plan.source, deviceMemoryGB: plan.deviceMemoryGB, memoryBudgetMB: plan.budgetMB,
       retainedResultMB: plan.retainedResultMB, estimatedWorkerMB: Math.max(concurrency.estimatedWorkerMB || 0, plan.estimatedWorkerMB), reservedMB: Math.max(concurrency.reservedMB || 0, plan.reservedMB) });
@@ -61,6 +89,7 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
       try { const shared = sharedReference(db); db = shared.files; concurrency.sharedReference ||= shared.shared; }
       catch (error) {
         if (!isMemoryAllocationError(error) && !(error instanceof RangeError)) throw error;
+        stopLookaheadForMemory();
         budget.limit = 1; warnings.push('参照DBの共有メモリーを確保できなかったため、逐次検索に切り替えました。');
       }
     }
@@ -71,26 +100,51 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
       if (phase === 'BLAST検索') { completed++; completedBases += batch.bases; }
     }, { signal, budget, onState: state => {
       concurrency.peak = Math.max(concurrency.peak, state.active.length); concurrency.finalLimit = state.limit;
+      const preparation = lookahead && !lookahead.controller.signal.aborted && !lookahead.error
+        ? ` · 次の参照DB${lookahead.db ? 'を準備済み' : 'を先読み中'}` : '';
       progress(phase === 'BLAST検索' ? searchFraction() : .96 + .01 * completedRows / table.rows.length, phase,
-        `${detail} · ${completedRows}/${table.rows.length} 配列完了 · 同時 ${state.active.length}/${state.limit} グループ（${initialPlan.parallelMode === 'auto' ? 'CPUから自動' : '指定'} ${requested}）`);
+        `${detail} · ${completedRows}/${table.rows.length} 配列完了 · 同時 ${state.active.length}/${state.limit} グループ（${initialPlan.parallelMode === 'auto' ? 'CPUから自動' : '指定'} ${requested}）${preparation}`);
     }, onMemoryPressure: state => {
+      stopLookaheadForMemory();
       concurrency.memoryRetries = budget.memoryRetries;
       warnings.push(`メモリー不足のため並列検索を${state.previous}から${state.limit}グループへ減らし、失敗したグループを再試行しました。`);
     } });
   }
-  let shardIndex = 0;
-  for await (const shard of shards) {
-    let db, name;
-    progress(searchFraction(), '参照DBを読み込み', `分割 ${shardIndex + 1}`);
-    if (input.mode === 'fasta') {
-      name = 'reference';
-      db = await run('makeblastdb', ['-in','reference.fa','-out',name,'-dbtype','nucl','-blastdb_version','4'], { files: { 'reference.fa': shard.fasta }, outputs: ['reference.nhr','reference.nin','reference.nsq'] });
-    } else {
-      name = shard.name; db = {};
-      for (const spec of shard.files) db[spec.name] = await referenceBytes(spec, source, signal);
+  signal?.addEventListener('abort', abortLookahead, { once: true });
+  try {
+    for await (const shard of shards) {
+      let db, name;
+      progress(searchFraction(), '参照DBを読み込み', `分割 ${shardIndex + 1}`);
+      if (input.mode === 'fasta') {
+        name = 'reference';
+        db = await run('makeblastdb', ['-in','reference.fa','-out',name,'-dbtype','nucl','-blastdb_version','4'], { files: { 'reference.fa': shard.fasta }, outputs: ['reference.nhr','reference.nin','reference.nsq'] });
+      } else {
+        name = shard.name;
+        if (lookahead) {
+          await lookahead.done;
+          signal?.throwIfAborted();
+          if (!lookahead.controller.signal.aborted && lookahead.error) {
+            if (!isMemoryAllocationError(lookahead.error)) throw lookahead.error;
+            allowLookahead = false;
+            warnings.push('先読み用のメモリーを確保できなかったため、参照DBは検索前に読み込みます。');
+          }
+          db = lookahead.db;
+          lookahead = undefined;
+          if (db) prefetchedVolumes++;
+        }
+        db ??= await loadShard(shard, signal);
+      }
+      const plan = searchPlan(db);
+      startLookahead(manifest?.shards[shardIndex + 1], plan);
+      await search(db, name, ['-dbsize',String(info.totalBases),'-max_target_seqs',String(MAX_TARGETS)], hits => pool.add(hits), 'BLAST検索', `参照DB ${shardIndex + 1}/${info.volumes}`, shard.subjects, plan);
+      shardIndex++;
     }
-    await search(db, name, ['-dbsize',String(info.totalBases),'-max_target_seqs',String(MAX_TARGETS)], hits => pool.add(hits), 'BLAST検索', `参照DB ${shardIndex + 1}/${info.volumes}`, shard.subjects);
-    shardIndex++;
+  } finally {
+    signal?.removeEventListener('abort', abortLookahead);
+    if (lookahead) {
+      cancelLookahead();
+      await lookahead.done;
+    }
   }
   const hits = pool.hits().sort((a,b) => Number(a.query.slice(1)) - Number(b.query.slice(1))), filtered = filterHits(hits, table.rows, o);
   progress(.94, '分類名とLCAを計算', `${filtered.length.toLocaleString()} 件のヒット`);
@@ -127,7 +181,7 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
   }
   const renderedHits = rows => rows.map(hit => { const fields = [...hit.fields]; fields[0] = table.rows[Number(hit.query.slice(1))].id; return fields.join('\t'); }).join('\n') + (rows.length ? '\n' : '');
   const manifestOut = { application: 'NAP', stage: 'annotation~rRNA-for-metabarcoding', upstreamCommit: UPSTREAM_COMMIT, blastVersion: '2.16.0+', options: o, input: { name: input.tableFile.name, size: input.tableFile.size }, reference: info,
-    execution: { referenceVolumes: shardIndex, blastBatches: completed, referenceDbsize: info.totalBases, maxTargetSequences: MAX_TARGETS, task: 'megablast', threadsPerWorker: 1, queryGroups: batches.length, concurrency },
+    execution: { referenceVolumes: shardIndex, prefetchedVolumes, blastBatches: completed, referenceDbsize: info.totalBases, maxTargetSequences: MAX_TARGETS, task: 'megablast', threadsPerWorker: 1, queryGroups: batches.length, concurrency },
     summary: { representatives: result.rows.length, annotated: result.rows.filter(row => row.annotation.lca).length, internalControls: result.rows.filter(row => row.annotation.lca === 'internal_control').length, groups: result.species.length, samples: result.names.length }, warnings,
     elapsedMs: performance.now() - started, ...(japaneseNames ? { japaneseNames } : {}), ...(input.provenance ? { nap: input.provenance } : {}) };
   save('all.cnt.seq.qual.txt', sourceText); save('queries.fasta', outputBlob(batches.map(batch => batch.query.replace(/^>q(\d+)$/gm, (_, index) => '>' + table.rows[Number(index)].id)), { type: 'text/plain;charset=utf-8' }));

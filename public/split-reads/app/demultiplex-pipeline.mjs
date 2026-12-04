@@ -15,7 +15,7 @@ export async function createDatabases(prepared, blast) {
     if (result.exitCode !== 0) throw new Error(`makeblastdb: ${result.stderr || result.stdout}`);
   }
 }
-export async function runPipeline({ fastqFiles, primerText, sampleText, options, diagnostics = false, prepared: inputPrepared, databaseReady = false, includeReports = true, allowEmpty = false }, blast, notify = () => {}) {
+export async function runPipeline({ fastqFiles, primerText, sampleText, options, inputReadCount, diagnostics = false, prepared: inputPrepared, databaseReady = false, includeReports = true, allowEmpty = false }, blast, notify = () => {}) {
   const started = performance.now();
   if (!fastqFiles?.length) throw new Error('FASTQ または FASTQ.gz を選択してください。');
   const prepared = inputPrepared || prepareInputs(primerText, sampleText, options);
@@ -35,19 +35,20 @@ export async function runPipeline({ fastqFiles, primerText, sampleText, options,
     if (prepared.normalized) notify({ type: 'log', text: `${prepared.normalized} 配列の #_#番号 をサンプル表のプライマー名に対応させました。` });
     await createDatabases(prepared, blast);
   }
-  // Compressed input is read ahead in large chunks. Its byte counter can reach
-  // EOF before the first BLAST call, so count records without retaining them
-  // and use completed records as the processing progress denominator.
-  progress('総リード数を確認');
-  let lastCountProgress = performance.now();
-  for (const file of fastqFiles) {
-    for await (const record of readFastq(file, bytes => { scanConsumed += bytes; })) {
-      countedReads++;
-      if (performance.now() - lastCountProgress >= 100) {
-        progress('総リード数を確認'); lastCountProgress = performance.now();
+  // Files may be read ahead to EOF. Count completed records for progress and
+  // reuse the known count when the coordinator supplied a staged batch.
+  if (inputReadCount === undefined) {
+    progress('総リード数を確認');
+    let lastCountProgress = performance.now();
+    for (const file of fastqFiles) {
+      for await (const record of readFastq(file, bytes => { scanConsumed += bytes; })) {
+        countedReads++;
+        if (performance.now() - lastCountProgress >= 100) {
+          progress('総リード数を確認'); lastCountProgress = performance.now();
+        }
       }
     }
-  }
+  } else countedReads = inputReadCount;
   inputReads = countedReads; phase = 'processing';
   progress('リード数確認済み・分割を開始');
   if (includeReports) { add('primer-clean.fa', prepared.cleanFasta); add('primer-tags.fa', prepared.tagsFasta); }

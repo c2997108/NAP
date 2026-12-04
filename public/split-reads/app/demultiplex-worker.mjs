@@ -31,7 +31,7 @@ async function run(payload) {
     { referenceBytes, retainedBytes: payload.retainedBytes });
   let lastProgress, pool, plan = filePlan;
   const onProgress = message => { lastProgress = message; postMessage(message); };
-  if (files.length === 1 || (files.length <= filePlan.cores && filePlan.requested > 1)) {
+  if (files.length === 1 || filePlan.requested > 1) {
     pool = await runFileBatches({ files, options: prepared.options, referenceBytes, retainedBytes: payload.retainedBytes, createSlot, onProgress, onMemoryPressure,
       onPlan: value => { plan = value; showPlan(plan, 'バッチ'); } });
   } else {

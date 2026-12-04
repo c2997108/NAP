@@ -1,7 +1,6 @@
 import { outputBlob } from '../../shared/output-blob.mjs';
 import { encodeSequence } from './global-identity.mjs';
-import { finishFisherPattern } from './fisher-pattern.mjs';
-import { prepareAbundanceComparison } from './abundance-comparison.mjs';
+import { compareAbundance } from './abundance-comparison.mjs';
 import { AbundancePool } from './abundance-pool.mjs';
 import { mapParallel } from './parallel.mjs';
 
@@ -55,15 +54,8 @@ export async function clusterAbundance(rows, samples, {
   const abortPreparation = () => preparation.abort(signal.reason);
   signal?.throwIfAborted();
   signal?.addEventListener('abort', abortPreparation, { once: true });
-  let seed = 1;
-  const random = () => {
-    seed ^= seed << 13;
-    seed ^= seed >>> 17;
-    seed ^= seed << 5;
-    return (seed >>> 0) / 4294967296;
-  };
   let processed = 0, preparedCandidates = 0, decidedCandidates = 0, totalCandidates = 0, activeWorkers = 0;
-  let monteCarlo = false, localComparison = false;
+  let monteCarlo = false, monteCarloWorkers = 0, localComparison = false;
   let lastYield = performance.now(), lastReport = -Infinity;
   const reportProgress = (force = false) => {
     const now = performance.now();
@@ -71,7 +63,7 @@ export async function clusterAbundance(rows, samples, {
     lastReport = now;
     onProgress(processed, rows.length, {
       preparedCandidates, decidedCandidates, totalCandidates, activeWorkers,
-      workerLimit: Math.min(budget.limit, totalCandidates), monteCarlo, localComparison,
+      workerLimit: totalCandidates ? budget.limit : 0, monteCarlo, monteCarloWorkers, localComparison,
     });
   };
   const checkpoint = async () => {
@@ -98,96 +90,142 @@ export async function clusterAbundance(rows, samples, {
   };
   const comparison = (representative, candidate) => ({
     representative: sequences[representative], candidate: sequences[candidate],
-    countsA: testCounts[representative], countsB: testCounts[candidate], minIdentity,
+    countsA: testCounts[representative], countsB: testCounts[candidate], minIdentity, alpha,
+    representativeIndex: representative, candidateIndex: candidate,
   });
-  const prepareWindow = (representative, candidates) => {
-    if (!pool || budget.limit < 2 || candidates.length < 2) return { candidates, finished: Promise.resolve() };
-    const workerPool = pool, readers = [];
-    const results = candidates.map(() => new Promise(resolve => readers.push(resolve)));
-    const finished = mapParallel(candidates, budget.limit, async (candidate, index, taskSignal) => {
-      const compared = await workerPool.run(comparison(representative, candidate), taskSignal);
-      preparedCandidates++;
-      readers[index](compared);
-    }, {
-      signal: preparation.signal, budget, onMemoryPressure,
-      onState: state => {
-        workerPool.trim(budget.limit);
-        activeWorkers = state.active.length;
-        reportProgress(state.completed === 0 && activeWorkers === state.limit);
-      },
-    }).catch(error => {
-      if (preparation.signal.aborted) return;
-      // Completed comparisons can still be committed in order. Prepare the
-      // unresolved comparisons locally without changing the RNG or outputs.
-      execution.peak = workerPool.peak;
-      execution.fallback = true;
-      workerPool.dispose();
-      pool = null;
-      budget.limit = 1;
-      onWorkerFallback(error);
-    }).finally(() => {
-      activeWorkers = 0;
-      for (const resolve of readers) resolve(undefined);
-      preparing.delete(finished);
-      reportProgress();
-    });
-    preparing.add(finished);
-    return { candidates, results, finished };
+  const runOnWorker = async (workerPool, representative, candidate, taskSignal) => {
+    activeWorkers++;
+    reportProgress(activeWorkers === budget.limit);
+    let simulating = false;
+    try {
+      return await workerPool.run(comparison(representative, candidate), taskSignal, () => {
+        simulating = true;
+        monteCarloWorkers++;
+        reportProgress(true);
+      });
+    } finally {
+      if (simulating) monteCarloWorkers--;
+      activeWorkers--;
+    }
   };
+  let lookahead = null;
   try {
     while (remaining.length) {
       await checkpoint();
       const representative = remaining[0], row = rows[representative];
-      const counts = [...row.counts], pending = [];
+      const counts = [...row.counts], pending = [], absorbed = new Set();
+      const cached = lookahead?.representative === representative ? lookahead.entries : null;
+      let nextLookahead = null;
       const length = sequences[representative].length;
       record(representative, representative, { matches: length, length, gaps: 0 }, null, 'representative');
       totalCandidates = remaining.length - 1;
       preparedCandidates = decidedCandidates = 0;
       if (totalCandidates) reportProgress();
-      const startWindow = from => prepareWindow(representative, remaining.slice(from, from + budget.limit * 4));
-      let from = 1, window = totalCandidates ? startWindow(from) : null;
-      while (window) {
-        const { candidates, results, finished } = window;
-        const nextFrom = from + candidates.length;
-        // One prefetched window can prepare while we commit the current one.
-        // A window only gets the slots released by its predecessor.
-        const nextWindow = finished.then(() => nextFrom < remaining.length && !preparation.signal.aborted ? startWindow(nextFrom) : null);
-        for (const [index, candidate] of candidates.entries()) {
-          let alignment, test, decision = 'low_identity';
-          try {
-            let compared = await results?.[index];
-            signal?.throwIfAborted();
-            if (!compared) {
-              localComparison = true;
-              compared = await prepareAbundanceComparison(comparison(representative, candidate), checkpoint);
-              localComparison = false;
-              preparedCandidates++;
-            }
-            alignment = compared.alignment;
-            if (compared.passesIdentity) {
-              // One shared random stream advances only in the historical order.
-              monteCarlo = compared.test?.method === 'monte_carlo';
-              if (monteCarlo) reportProgress(true);
-              test = await finishFisherPattern(compared.test, { alpha, random, checkpoint });
-              monteCarlo = false;
-              if (test?.method === 'exact') summary.exactTests++;
-              if (test?.method === 'monte_carlo') summary.simulatedTests++;
-              decision = !test ? 'no_test' : test.pValue >= alpha ? 'merge' : 'keep';
-            }
-          } catch (error) {
-            signal?.throwIfAborted();
-            throw Error(`${row.id} / ${rows[candidate].id}: ${error.message}`, { cause: error });
-          }
-          record(representative, candidate, alignment, test, decision);
-          if (decision === 'merge') {
-            for (let sample = 0; sample < samples; sample++) counts[sample] += rows[candidate].counts[sample];
-          } else pending.push(candidate);
-          decidedCandidates++;
-          await checkpoint();
+      const candidates = remaining.slice(1);
+      const workerPool = candidates.length && budget.limit > 1 ? pool : null;
+      const required = [];
+      const results = workerPool ? candidates.map(candidate => {
+        const result = cached?.get(candidate)?.result;
+        if (result) preparedCandidates++;
+        if (result) return Promise.resolve(result);
+        return new Promise(resolve => required.push({ candidate, resolve }));
+      }) : null;
+      // Give the current representative all its jobs first. Once the queue
+      // holds only running jobs, spare slots can compare the next candidates.
+      const speculativeCount = workerPool ? Math.min(budget.limit - 1, Math.max(0, totalCandidates - 1)) : 0;
+      const jobs = [...required, ...Array.from({ length: speculativeCount }, (_, index) => ({ speculativeIndex: index }))];
+      const finished = workerPool && mapParallel(jobs, budget.limit, async (job, _, taskSignal) => {
+        if (job.resolve) {
+          const compared = await runOnWorker(workerPool, representative, job.candidate, taskSignal);
+          preparedCandidates++;
+          job.resolve(compared);
+          return;
         }
-        from = nextFrom;
-        window = await nextWindow;
+        if (!nextLookahead) {
+          const first = pending.length ? remaining.indexOf(pending[0]) : 1 + decidedCandidates;
+          const next = [];
+          for (let index = first + 1; index < remaining.length && next.length < speculativeCount; index++) {
+            if (!absorbed.has(remaining[index])) next.push(remaining[index]);
+          }
+          nextLookahead = { representative: remaining[first], candidates: next, entries: new Map() };
+        }
+        const next = nextLookahead.representative, candidate = nextLookahead.candidates[job.speculativeIndex];
+        if (candidate === undefined || absorbed.has(next) || absorbed.has(candidate)) return;
+        const controller = new AbortController();
+        const cancel = () => controller.abort(taskSignal.reason);
+        const entry = { controller, result: undefined };
+        nextLookahead.entries.set(candidate, entry);
+        taskSignal.addEventListener('abort', cancel, { once: true });
+        if (taskSignal.aborted) cancel();
+        try {
+          entry.result = await runOnWorker(workerPool, next, candidate, controller.signal);
+        } catch {
+          // This pair may never be needed. Any surviving failed pair will
+          // be compared through the normal queue when its turn arrives.
+          nextLookahead.entries.delete(candidate);
+        } finally {
+          taskSignal.removeEventListener('abort', cancel);
+        }
+      }, {
+        signal: preparation.signal, budget, onMemoryPressure,
+        onState: () => { workerPool.trim(budget.limit); reportProgress(); },
+      }).catch(error => {
+        if (preparation.signal.aborted) return;
+        execution.peak = workerPool.peak;
+        execution.fallback = true;
+        workerPool.dispose();
+        pool = null;
+        budget.limit = 1;
+        onWorkerFallback(error);
+      }).finally(() => {
+        for (const job of required) job.resolve(undefined);
+        preparing.delete(finished);
+        reportProgress();
+      });
+      if (finished) preparing.add(finished);
+      for (const [index, candidate] of candidates.entries()) {
+        let alignment, test, decision = 'low_identity';
+        try {
+          let compared = results ? await results[index] : cached?.get(candidate)?.result;
+          if (compared && !results) preparedCandidates++;
+          signal?.throwIfAborted();
+          if (!compared) {
+            localComparison = true;
+            compared = await compareAbundance(comparison(representative, candidate), checkpoint, () => {
+              monteCarlo = true;
+              reportProgress(true);
+            });
+            localComparison = monteCarlo = false;
+            preparedCandidates++;
+          }
+          alignment = compared.alignment;
+          if (compared.passesIdentity) {
+            test = compared.test;
+            if (test?.method === 'exact') summary.exactTests++;
+            if (test?.method === 'monte_carlo') summary.simulatedTests++;
+            decision = !test ? 'no_test' : test.pValue >= alpha ? 'merge' : 'keep';
+          }
+        } catch (error) {
+          signal?.throwIfAborted();
+          throw Error(`${row.id} / ${rows[candidate].id}: ${error.message}`, { cause: error });
+        }
+        record(representative, candidate, alignment, test, decision);
+        if (decision === 'merge') {
+          for (let sample = 0; sample < samples; sample++) counts[sample] += rows[candidate].counts[sample];
+          absorbed.add(candidate);
+          if (nextLookahead?.representative === candidate) {
+            for (const entry of nextLookahead.entries.values()) entry.controller.abort();
+            nextLookahead.entries.clear();
+          } else if (nextLookahead?.entries.has(candidate)) {
+            nextLookahead.entries.get(candidate).controller.abort();
+            nextLookahead.entries.delete(candidate);
+          }
+        } else pending.push(candidate);
+        decidedCandidates++;
+        await checkpoint();
       }
+      await finished;
+      lookahead = nextLookahead;
       clustered.push({ ...row, counts, total: sum(counts) });
       processed = rows.length - pending.length;
       remaining = pending;

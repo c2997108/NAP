@@ -6,7 +6,7 @@ export class AbundancePool {
   workers = new Set();
   peak = 0;
 
-  run(payload, signal) {
+  run(payload, signal, onMonteCarlo) {
     signal.throwIfAborted();
     const worker = this.idle.pop() ?? new Worker(new URL('./abundance-worker.mjs', import.meta.url), { type: 'module' });
     this.workers.add(worker);
@@ -30,7 +30,8 @@ export class AbundancePool {
       worker.onerror = event => done(new Error(event.message || '比較Workerが停止しました。'));
       worker.onmessageerror = () => done(new Error('比較Workerからの応答を読み込めませんでした。'));
       worker.onmessage = ({ data }) => {
-        if (data.error) done(Object.assign(new Error(data.error.message), data.error));
+        if (data.phase === 'monte_carlo') onMonteCarlo();
+        else if (data.error) done(Object.assign(new Error(data.error.message), data.error));
         else done(null, data.result);
       };
       // The page worker host may transfer ArrayBuffers. Give it copies so a

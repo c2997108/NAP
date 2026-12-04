@@ -21,12 +21,13 @@ function updateProgress(progress) {
   const abundance=progress.abundance;
   $('#consensus-abundance-progress').hidden=!abundance;
   if(abundance) {
-    const {preparedCandidates,decidedCandidates,totalCandidates,activeWorkers,workerLimit,monteCarlo,localComparison}=abundance;
+    const {preparedCandidates,decidedCandidates,totalCandidates,activeWorkers,workerLimit,monteCarlo,monteCarloWorkers,localComparison}=abundance;
     const bar=$('#consensus-abundance-bar');
     bar.max=totalCandidates;bar.value=decidedCandidates;
     const detail=[`${preparedCandidates}/${totalCandidates} 候補を比較 · ${decidedCandidates} 件の判定が完了`];
     if(workerLimit>1) detail.push(`比較Worker ${activeWorkers}/${workerLimit} 稼働中`);
-    if(monteCarlo) detail.push('モンテカルロ検定中（逐次）');
+    if(monteCarloWorkers) detail.push(`モンテカルロ検定 ${monteCarloWorkers} 件を計算中`);
+    else if(monteCarlo) detail.push('モンテカルロ検定中（逐次）');
     else if(localComparison || workerLimit===1) detail.push('逐次比較中');
     $('#consensus-abundance-detail').textContent=detail.join(' · ');
   }
@@ -156,9 +157,9 @@ $('#start').onclick=()=>{
     worker.onmessage=({data})=>{
       if(token!==generation)return;
       if(data.progress) {
-        const p=data.progress,active=p.parallel?.activeSamples;
+        const p=data.progress,active=p.parallel?.activeSamples,alignments=p.parallel?.activeAlignments;
         updateProgress(p);
-        status(p.message+(active?.length?` · ${active.length} サンプル実行中（${active.join(', ')}）`:''));
+        status(p.message+(active?.length?` · ${active.length} サンプル実行中（${active.join(', ')}）`:'')+(alignments?` · MAFFT ${alignments} クラスター実行中`:''));
         if(!p.transient) {history.push(p.message);if(history.length>80)history.shift();$('#log').textContent=history.join('\n');$('#log').scrollTop=$('#log').scrollHeight;}
       }
       else if(data.error) fail(Object.assign(new Error(data.error.message),{name:data.error.name,details:data.error.details || data.error.stack}));

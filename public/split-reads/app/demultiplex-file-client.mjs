@@ -20,7 +20,7 @@ export class FileProcessingSlot {
     });
   }
   initialize() { return this.request('initialize', this.configuration); }
-  run(file, onProgress) { this.fileName = file.name; this.onProgress = onProgress; return this.request('run', { file }); }
+  run(file, onProgress, inputReadCount) { this.fileName = file.name; this.onProgress = onProgress; return this.request('run', { file, inputReadCount }); }
   dispose() {
     if (this.closing) return this.closing;
     this.disposed = true;

@@ -1,13 +1,14 @@
 import { isMemoryAllocationError, memoryError } from './memory.mjs';
 
 /** Bounded jobs, ordered output, and optional shared adaptive memory budget. */
-export async function mapParallel(items, limit, task, { signal, onState = () => {}, budget, priority = () => 0, onMemoryPressure = () => {}, retryDelay = 250 } = {}) {
+export async function mapParallel(items, limit, task, { signal, onState = () => {}, budget, priority = () => 0, selectNext, onMemoryPressure = () => {}, retryDelay = 250 } = {}) {
   if (!Number.isInteger(limit) || limit < 1) throw new Error('Parallel limit must be a positive integer.');
   signal?.throwIfAborted();
   const controller = new AbortController(), active = new Set(), results = new Array(items.length), retries = new Map(), serialRetries = new Set();
   const pending = items.map((_, index) => index).sort((a, b) => priority(items[b], b) - priority(items[a], a) || a - b);
   if (budget) { budget.limit ??= limit; budget.memoryRetries ??= 0; }
-  const capacity = () => Math.min(limit, budget?.limit ?? limit, items.length);
+  // Adaptive work can add jobs before its first task finishes.
+  const capacity = () => Math.min(limit, budget?.limit ?? limit, selectNext ? Infinity : items.length);
   let completed = 0, failure, timer, readyAt = 0, pump;
   const report = () => onState({ active: [...active], completed, total: items.length, limit: capacity(), requestedLimit: Math.min(limit, items.length), memoryRetries: budget?.memoryRetries || 0 });
   const abort = () => { controller.abort(signal.reason); pump?.(); };
@@ -19,13 +20,21 @@ export async function mapParallel(items, limit, task, { signal, onState = () => 
         return false;
       };
       const fail = error => { failure ??= error; controller.abort(error); };
+      const enqueue = (additionalItems) => {
+        controller.signal.throwIfAborted();
+        for (const item of additionalItems) pending.push(items.push(item) - 1);
+        pump();
+      };
       pump = () => {
         clearTimeout(timer);
         if (settled() || controller.signal.aborted) return;
         if (readyAt > Date.now()) { timer = setTimeout(pump, readyAt - Date.now()); return; }
         while (pending.length && active.size < capacity()) {
-          const index = pending.shift(), launchedLimit = capacity(); active.add(index); report();
-          Promise.resolve().then(() => task(items[index], index, controller.signal)).then(result => {
+          // Keep retained inputs at the front when retrying an allocation failure.
+          const position = selectNext && !retries.has(pending[0]) ? selectNext(pending, active) : 0;
+          const index = position === 0 ? pending.shift() : pending.splice(position, 1)[0];
+          const launchedLimit = capacity(); active.add(index); report();
+          Promise.resolve().then(() => task(items[index], index, controller.signal, enqueue)).then(result => {
             active.delete(index); results[index] = result; completed++;
             if (!controller.signal.aborted) report();
           }, error => {

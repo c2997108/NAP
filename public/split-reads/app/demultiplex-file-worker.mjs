@@ -20,7 +20,7 @@ self.onmessage = ({ data }) => {
         for (const file of data.databases) await blast.writeFile(file.name, file.data);
         result = true;
       } else if (data.type === 'run') {
-        result = await runPipeline({ fastqFiles: [data.file], prepared, diagnostics, databaseReady: true, includeReports: false, allowEmpty: true }, blast, message => postMessage(message));
+        result = await runPipeline({ fastqFiles: [data.file], inputReadCount: data.inputReadCount, prepared, diagnostics, databaseReady: true, includeReports: false, allowEmpty: true }, blast, message => postMessage(message));
       } else throw new Error(`Unknown file request: ${data.type}`);
       postMessage({ id: data.id, result }, result.files ? outputTransfers(result.files) : []);
     } catch (error) { postMessage({ id: data.id, error: error.message || String(error) }); }

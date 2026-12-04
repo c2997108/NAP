@@ -6,14 +6,16 @@ import { createServer } from './serve.mjs';
 
 // Audit synchronous native calls inside nested workers. Only this test server
 // rewrites responses; the application and WASM binaries are used unchanged.
+// Counters 0–2 cover every native command and 4–6 cover MAFFT only.
 const audit=`self.addEventListener('message',({data})=>{if(data.__cpuAudit)globalThis.__cpuAudit=new Int32Array(data.__cpuAudit);});
 if(globalThis.Worker){const NativeWorker=globalThis.Worker;globalThis.Worker=class extends NativeWorker{postMessage(data,...args){return super.postMessage({...data,__cpuAudit:globalThis.__cpuAudit?.buffer},...args);}};}
-function auditedCall(module,args){const a=globalThis.__cpuAudit;if(!a)return module.callMain(args);const active=Atomics.add(a,0,1)+1;let old=Atomics.load(a,1);while(active>old){const seen=Atomics.compareExchange(a,1,old,active);if(seen===old)break;old=seen;}Atomics.add(a,2,1);try{return module.callMain(args);}finally{Atomics.sub(a,0,1);}}
+function recordNativeStart(a,offset){const active=Atomics.add(a,offset,1)+1;let old=Atomics.load(a,offset+1);while(active>old){const seen=Atomics.compareExchange(a,offset+1,old,active);if(seen===old)break;old=seen;}Atomics.add(a,offset+2,1);}
+function auditedCall(module,args,tool){const a=globalThis.__cpuAudit;if(!a)return module.callMain(args);const mafft=tool?.startsWith('mafft-');recordNativeStart(a,0);if(mafft)recordNativeStart(a,4);try{return module.callMain(args);}finally{if(mafft)Atomics.sub(a,4,1);Atomics.sub(a,0,1);}}
 `;
 const sources=new Map();
 for(const name of ['/split-reads/app/demultiplex-worker.mjs','/split-reads/app/demultiplex-file-worker.mjs','/split-reads/app/blast-worker.mjs','/get-consensus/app/pipeline-worker.mjs','/get-consensus/app/sample-worker.mjs','/get-consensus/tool-worker.mjs']) {
   const source=await readFile(new URL('../public'+name,import.meta.url),'utf8');
-  sources.set(name,audit+source.replace('module.callMain([...normalized])','auditedCall(module,[...normalized])').replace('instance.callMain(checkedArgs)','auditedCall(instance,checkedArgs)'));
+  sources.set(name,audit+source.replace('module.callMain([...normalized])','auditedCall(module,[...normalized])').replace('instance.callMain(checkedArgs)','auditedCall(instance,checkedArgs,tool)'));
 }
 let splitFailure=false;
 const server=createServer(),staticHandler=server.listeners('request')[0];server.removeListener('request',staticHandler);
@@ -30,12 +32,12 @@ try {
   browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true});
   const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(180000);
   await page.addInitScript(()=>{
-    window.__cpuAudit=new Int32Array(new SharedArrayBuffer(16));const NativeWorker=window.Worker;
+    window.__cpuAudit=new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT*7));const NativeWorker=window.Worker;
     window.Worker=class extends NativeWorker{postMessage(data,...args){return super.postMessage({...data,__cpuAudit:window.__cpuAudit.buffer},...args);}};
   });
   await page.goto(base+'/split-reads/');await page.waitForFunction(()=>window.napSplit);
   const device=await page.evaluate(()=>({cores:navigator.hardwareConcurrency||2,ram:navigator.deviceMemory||null}));
-  const splitRun=async (mode,fileCount=24,gzip=false)=>page.evaluate(async ({mode,fileCount,gzip})=>{
+  const splitRun=async (mode,fileCount=24,gzip=false,concurrency=1)=>page.evaluate(async ({mode,fileCount,gzip,concurrency})=>{
     window.__cpuAudit.fill(0);const began=performance.now();
     const [gz,primerText,sampleText]=await Promise.all([fetch('../examples/raw-A.fastq.gz').then(r=>r.blob()),fetch('../examples/primer.fa').then(r=>r.text()),fetch('../examples/sample.txt').then(r=>r.text())]);
     const template=await new Response(gz.stream().pipeThrough(new DecompressionStream('gzip'))).text();
@@ -47,17 +49,27 @@ try {
       const compressed=await new Response(second.stream().pipeThrough(new CompressionStream('gzip'))).blob();
       files=[first,new File([compressed],'reads-second.fq.gz')];
     }
+    if(fileCount==='tail') {
+      const long=new File(files.slice(0,12),'reads-long.fq');
+      const shortCount=Math.max(3,navigator.hardwareConcurrency||2);
+      files=[long,...Array.from({length:shortCount},(_,index)=>new File([template.replace(/^(@\S+)/gm,`$1_short${index}`)],`reads-short-${index}.fq`))];
+    }
     const {fileParallelPlan}=await import('../shared/parallel-settings.mjs');
-    const plan=fileParallelPlan({parallelMode:mode,parallelCount:1},files,{jobs:24});
-    const progress=[],original=window.demultiplexer.onProgress;window.demultiplexer.onProgress=p=>{original(p);progress.push({fraction:p.fraction||0,activeBatches:p.activeBatches,fileCount:p.fileCount,files:p.files?.length,totalReads:p.totalReads,label:document.getElementById('progress-label').textContent});};
-    const result=await window.demultiplexer.run({fastqFiles:files,primerText,sampleText,options:{parallelMode:mode,concurrency:1},diagnostics:true});
+    const plan=fileParallelPlan({parallelMode:mode,parallelCount:concurrency},files,{jobs:24});
+    const progress=[],original=window.demultiplexer.onProgress;
+    window.demultiplexer.onProgress=p=>{
+      original(p);
+      progress.push({fraction:p.fraction||0,activeBatches:p.activeBatches,fileCount:p.fileCount,files:p.files?.length,totalReads:p.totalReads,
+        completedFiles:p.completedFiles,longFileBatches:p.files?.[0]?.activeBatches,label:document.getElementById('progress-label').textContent});
+    };
+    const result=await window.demultiplexer.run({fastqFiles:files,primerText,sampleText,options:{parallelMode:mode,concurrency},diagnostics:true});
     window.demultiplexer.onProgress=original;
     const report=JSON.parse(await (await window.demultiplexer.readFile('run.json')).text());
     const names=result.files.filter(f=>/^output\//.test(f.name)||['assignments.tsv','sample-counts.tsv'].includes(f.name)).map(f=>f.name);
     const science=await Promise.all(names.map(async name=>[name,await (await window.demultiplexer.readFile(name)).text()]));
     const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(science))))].map(v=>v.toString(16).padStart(2,'0')).join('');
     return {elapsedMs:performance.now()-began,plan,execution:report.execution,summary:report.summary,progress,totalReads:report.summary.totalReads,hash,native:[...window.__cpuAudit]};
-  },{mode,fileCount,gzip});
+  },{mode,fileCount,gzip,concurrency});
   const splitAuto=await splitRun('auto');
   assert.equal(splitAuto.execution.maxActiveFiles,splitAuto.plan.limit);assert.equal(splitAuto.execution.requested,device.cores);
   assert.ok(splitAuto.native[1]>=Math.min(2,splitAuto.plan.limit));assert.equal(splitAuto.native[0],0);
@@ -95,6 +107,14 @@ try {
     }
   }
   console.log(`PASS two unequal FASTQ/FASTQ.gz inputs: ${fewFiles.execution.maxActiveBatches ?? fewFiles.execution.maxActiveFiles} concurrent jobs with identical output`);
+  const tailParallel=await splitRun('manual','tail',false,3),tailSerial=await splitRun('manual','tail');
+  assert.ok(tailParallel.summary.completedFiles>device.cores,'The input starts with more files than CPU cores');
+  assert.equal(tailParallel.hash,tailSerial.hash);
+  if(tailParallel.execution.initialLimit>1) {
+    assert.ok(tailParallel.progress.filter(p=>p.completedFiles===0).every(p=>(p.longFileBatches||0)<=1));
+    assert.ok(tailParallel.progress.some(p=>p.completedFiles>0&&p.longFileBatches>=2),'Idle slots split the long file after shorter files finish');
+  }
+  console.log('PASS split scheduling shares the long remaining FASTQ across slots and preserves serial output');
   await page.evaluate(()=>window.napSplit.setInputs(window.__singleInputs));await page.waitForFunction(()=>!document.getElementById('split').disabled);
   await page.locator('#split').click();await page.waitForFunction(()=>window.napSplit.state.busy&&document.getElementById('progress-label').textContent.includes('バッチ'));
   await page.locator('#cancel').click();await page.waitForFunction(()=>!window.napSplit.state.busy);assert.equal(await page.evaluate(()=>window.napSplit.state.files.length),0);
@@ -124,6 +144,84 @@ try {
   const consensusSerial=await consensusRun('manual');assert.equal(consensusAuto.hash,consensusSerial.hash);assert.equal(consensusSerial.native[1],1);
   console.log('PASS consensus automatic and serial TXT files match exactly');
 
+  const mafftRun=(parallelSamples,fileCount=1,cancelDuringAlignment=false)=>page.evaluate(async ({parallelSamples,fileCount,cancelDuringAlignment})=>{
+    const { fileParallelPlan }=await import('../shared/parallel-settings.mjs');
+    const { getWorkerMemory }=await import('../shared/worker-host.mjs');
+    const clusterCount=4, clusterSize=16, length=800, bases='ACGT';
+    let seed=937;
+    const files=Array.from({length:fileCount},(_,sample)=>{
+      const clusters=Array.from({length:clusterCount},(_,cluster)=>{
+        const original=Array.from({length},()=>{
+          seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+          return bases[seed>>>30];
+        });
+        return Array.from({length:clusterSize},(_,read)=>{
+          const sequence=original.slice(),position=read*29;
+          sequence[position]=bases[(bases.indexOf(sequence[position])+1)%4];
+          return `@s${sample}_c${cluster}_r${read}\n${sequence.join('')}\n+\n${'I'.repeat(length)}\n`;
+        }).join('');
+      });
+      return new File(clusters,`mafft-${sample}.fq`);
+    });
+    const plan=fileParallelPlan({parallelMode:'manual',parallelCount:parallelSamples},files,{readsInMemory:true,jobs:clusterCount*fileCount});
+    const started=performance.now();
+    window.__cpuAudit.fill(0);
+    window.napConsensus.setFiles(files);
+    const mode=document.querySelector('[name=parallelMode]');mode.value='manual';mode.dispatchEvent(new Event('change'));
+    document.querySelector('[name=parallelSamples]').value=String(parallelSamples);
+    document.querySelector('[name=maxReads]').value=String(clusterSize);
+    document.querySelector('[name=haplotypes]').checked=false;
+    document.getElementById('start').click();
+    if(cancelDuringAlignment) {
+      return new Promise((resolve,reject)=>{
+        const timer=setInterval(()=>{
+          if(!window.getConsensus.busy) {
+            clearInterval(timer);reject(Error('The fixture finished before concurrent MAFFT could be cancelled'));return;
+          }
+          const nativePeak=Atomics.load(window.__cpuAudit,5);
+          if(nativePeak<Math.min(2,plan.limit))return;
+          clearInterval(timer);document.getElementById('cancel').click();
+          resolve({nativePeak,busy:window.getConsensus.busy,hasResult:Boolean(window.getConsensus.result),remainingWorkers:getWorkerMemory().workers});
+        },10);
+      });
+    }
+    const result=await new Promise((resolve,reject)=>{
+      const timer=setInterval(()=>{
+        if(window.getConsensus.busy)return;
+        clearInterval(timer);
+        window.getConsensus.result?resolve(window.getConsensus.result):reject(Error(document.getElementById('status').textContent));
+      },50);
+    });
+    const elapsedMs=performance.now()-started;
+    const artifacts=await Promise.all([...result.files]
+      .filter(([name])=>/^(work\/[^/]+\/round[12]\/|output-consensus|output-all|all\.cnt)/.test(name) && !name.endsWith('.html'))
+      .map(async ([name,blob])=>[name,[...new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))].map(v=>v.toString(16).padStart(2,'0')).join('')]));
+    return {elapsedMs,plan,samples:result.manifest.samples,concurrency:result.manifest.concurrency,artifacts,
+      native:[...window.__cpuAudit.slice(0,3)],mafft:[...window.__cpuAudit.slice(4)],remainingWorkers:getWorkerMemory().workers};
+  },{parallelSamples,fileCount,cancelDuringAlignment});
+  const mafftSerial=await mafftRun(1),mafftParallel=await mafftRun(4),mafftMultiple=await mafftRun(2,2);
+  assert.deepEqual(mafftSerial.samples.map(sample=>sample.round1),[4]);
+  assert.deepEqual(mafftParallel.samples,mafftSerial.samples);
+  assert.equal(mafftSerial.artifacts.filter(([name])=>/\/round1\/.*\.fasta\.mafft$/.test(name)).length,4);
+  assert.deepEqual(mafftParallel.artifacts,mafftSerial.artifacts,'Cluster alignments and scientific outputs match in the original file order');
+  assert.equal(mafftSerial.mafft[1],1);
+  assert.ok(mafftParallel.mafft[1]>=Math.min(2,mafftParallel.plan.limit),'A single FASTQ runs independent native MAFFT jobs at the same time');
+  assert.deepEqual(mafftMultiple.samples.map(sample=>sample.round1),[4,4]);
+  assert.equal(mafftMultiple.concurrency.samplePeak,mafftMultiple.plan.limit);
+  for(const report of [mafftSerial,mafftParallel,mafftMultiple]) {
+    assert.equal(report.concurrency.alignmentLimit,report.plan.limit);
+    assert.ok(report.concurrency.alignmentPeak>=Math.min(2,report.plan.limit));
+    assert.ok(report.concurrency.alignmentPeak<=report.concurrency.alignmentLimit);
+    assert.ok(report.native[1]<=report.plan.limit,'All native jobs share the CPU/memory limit');
+    assert.ok(report.mafft[2]>0);
+    assert.equal(report.native[0],0);assert.equal(report.mafft[0],0);
+    assert.equal(report.remainingWorkers,0);
+  }
+  console.log(`PASS clustered MAFFT overlaps ${mafftParallel.mafft[1]} native calls in one FASTQ (${Math.round(mafftSerial.elapsedMs)} ms serial, ${Math.round(mafftParallel.elapsedMs)} ms parallel); saved outputs match serial and ${mafftMultiple.concurrency.samplePeak} sample workers share a cap`);
+  const mafftCancelled=await mafftRun(4,1,true);
+  assert.equal(mafftCancelled.busy,false);assert.equal(mafftCancelled.hasResult,false);assert.equal(mafftCancelled.remainingWorkers,0);
+  console.log('PASS cancelling an active clustered MAFFT run releases every worker');
+
   const abundanceWorkers=[];
   const recordWorker=worker=>{if(worker.url().endsWith('/abundance-worker.mjs')) abundanceWorkers.push(worker);};
   page.on('worker',recordWorker);
@@ -148,9 +246,10 @@ try {
     const options={minIdentity:90,alpha:.01};
     const compare=async(input, sampleCount, parallelLimit)=>{
       const started=performance.now();
-      const result=await clusterAbundance(input,sampleCount,{...options,parallelLimit});
+      let peakMonteCarlo=0;
+      const result=await clusterAbundance(input,sampleCount,{...options,parallelLimit,onProgress:(_done,_total,info)=>{peakMonteCarlo=Math.max(peakMonteCarlo,info.monteCarloWorkers||0);}});
       return {elapsedMs:performance.now()-started,summary:result.summary,execution:result.execution,
-        rows:result.rows,decisions:await result.decisions.text(),remainingWorkers:getWorkerMemory().workers};
+        rows:result.rows,decisions:await result.decisions.text(),peakMonteCarlo,remainingWorkers:getWorkerMemory().workers};
     };
     const serial=await compare(rows,2,1), parallel=await compare(rows,2,4);
     const simulationSerial=await compare(unitRows,6,1), simulationParallel=await compare(unitRows,6,4);
@@ -181,14 +280,17 @@ try {
   assert.equal(abundance.parallel.execution.peak,4);
   assert.ok(abundanceWorkers.length>=4);
   assert.equal(abundance.simulationParallel.summary.simulatedTests,2);
-  assert.equal(abundance.simulationParallel.execution.peak,2);
-  const simulatedValues=abundance.simulationParallel.decisions.trimEnd().split('\n').slice(2).map(line=>line.split('\t')[11]);
-  assert.deepEqual(simulatedValues,['0.248008751991248','0.24868175131824868'],'The original shared random stream is preserved across consecutive simulations');
+  assert.ok(abundance.simulationParallel.execution.peak>=2);
+  assert.ok(abundance.simulationParallel.peakMonteCarlo>=2,'Multiple Monte Carlo workers must be active concurrently');
+  const simulatedDecisions=abundance.simulationParallel.decisions.trimEnd().split('\n').slice(2).map(line=>line.split('\t'));
+  assert.deepEqual(simulatedDecisions.map(row=>row.slice(12)),Array(2).fill(['monte_carlo','1000000','0.01','merge']));
+  assert.ok(simulatedDecisions.every(row=>Number(row[11])>.23&&Number(row[11])<.27));
   assert.equal(abundance.fallback.execution.fallback,true);
   assert.equal(abundance.cancelled,true);
   assert.equal(abundance.remainingWorkers,0);
-  console.log(`PASS deterministic abundance clustering with 4 Workers, ordered simulations, startup fallback and cancellation (${Math.round(abundance.serial.elapsedMs)} ms serial, ${Math.round(abundance.parallel.elapsedMs)} ms parallel)`);
+  console.log(`PASS deterministic abundance decisions, concurrent Monte Carlo, startup fallback and cancellation (${Math.round(abundance.simulationSerial.elapsedMs)} ms serial, ${Math.round(abundance.simulationParallel.elapsedMs)} ms parallel for Monte Carlo)`);
   assert.deepEqual(errors,[]);
-  const abundanceTimings={serialMs:abundance.serial.elapsedMs,parallelMs:abundance.parallel.elapsedMs,peak:abundance.parallel.execution.peak};
-  await writeFile(new URL('cpu-parallel-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),device,browser:browser.version(),splitAuto,splitSerial,splitRetry,singleAuto,singleSerial,singleGzip,singleRetry,fewFiles,uiReport,consensusAuto,consensusSerial,abundanceTimings,errors},null,2)+'\n');
+  const abundanceTimings={serialMs:abundance.serial.elapsedMs,parallelMs:abundance.parallel.elapsedMs,peak:abundance.parallel.execution.peak,
+    simulationSerialMs:abundance.simulationSerial.elapsedMs,simulationParallelMs:abundance.simulationParallel.elapsedMs,simulationPeak:abundance.simulationParallel.peakMonteCarlo};
+  await writeFile(new URL('cpu-parallel-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),device,browser:browser.version(),splitAuto,splitSerial,splitRetry,singleAuto,singleSerial,singleGzip,singleRetry,fewFiles,tailParallel,tailSerial,uiReport,consensusAuto,consensusSerial,mafftSerial,mafftParallel,mafftMultiple,mafftCancelled,abundanceTimings,errors},null,2)+'\n');
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

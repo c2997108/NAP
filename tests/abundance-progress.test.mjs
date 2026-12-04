@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clusterAbundance } from '../public/get-consensus/app/abundance-clustering.mjs';
-import { prepareAbundanceComparison } from '../public/get-consensus/app/abundance-comparison.mjs';
+import { compareAbundance } from '../public/get-consensus/app/abundance-comparison.mjs';
 
 test('abundance progress reports active workers and completed comparisons during the first representative', async t => {
   const sequence = 'ACGT'.repeat(30);
@@ -21,7 +21,7 @@ test('abundance progress reports active workers and completed comparisons during
     postMessage(payload) {
       const candidate = payload.countsB[0];
       const work = async () => {
-        const result = await prepareAbundanceComparison(payload);
+        const result = await compareAbundance(payload);
         finished.push(candidate);
         this.onmessage?.({ data: { result } });
       };
@@ -53,3 +53,48 @@ test('abundance progress reports active workers and completed comparisons during
   assert.deepEqual(result.rows, baseline.rows);
   assert.equal(await result.decisions.text(), await baseline.decisions.text());
 });
+
+for (const [name, counts, reused] of [
+  ['discards speculative results for absorbed rows', [[20, 20], [12, 12], [10, 10]], false],
+  ['reuses speculative results for surviving rows', [[20, 0], [0, 12], [0, 10]], true],
+]) {
+  test(`abundance clustering ${name}`, async t => {
+    const rows = counts.map((rowCounts, index) => ({ id: String(index), seq: 'ACGT'.repeat(20), counts: rowCounts }));
+    const options = { minIdentity: 90, alpha: .01 };
+    const baseline = await clusterAbundance(rows, 2, options);
+    const previousWorker = globalThis.Worker;
+    const started = [], completed = [];
+    let releaseFirst, liveWorkers = 0;
+
+    globalThis.Worker = class {
+      constructor() { liveWorkers++; }
+      postMessage(payload) {
+        const pair = `${payload.representativeIndex}:${payload.candidateIndex}`;
+        started.push(pair);
+        const compare = async () => {
+          const result = await compareAbundance(payload);
+          completed.push(pair);
+          this.onmessage?.({ data: { result } });
+          if (pair === '1:2') queueMicrotask(releaseFirst);
+        };
+        if (pair === '0:1') releaseFirst = compare;
+        else queueMicrotask(compare);
+      }
+      terminate() { liveWorkers--; }
+    };
+    t.after(() => {
+      if (previousWorker === undefined) delete globalThis.Worker;
+      else globalThis.Worker = previousWorker;
+    });
+
+    const result = await clusterAbundance(rows, 2, { ...options, parallelLimit: 2 });
+    const decisions = await result.decisions.text();
+    assert.deepEqual(started, ['0:1', '0:2', '1:2']);
+    assert.ok(completed.indexOf('1:2') < completed.indexOf('0:1'));
+    assert.equal(decisions.includes('\n1\t2\t'), reused);
+    assert.equal(decisions, await baseline.decisions.text());
+    assert.deepEqual(result.summary, baseline.summary);
+    assert.deepEqual(result.rows, baseline.rows);
+    assert.equal(liveWorkers, 0);
+  });
+}

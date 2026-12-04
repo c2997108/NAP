@@ -54,7 +54,9 @@ function showFileProgress(files) {
     cells.bar.value = fraction;
     cells.percent.textContent = file.state === 'running' && file.inputReads === null ? '確認中' : percent(fraction);
     cells.bar.setAttribute('aria-valuetext', cells.percent.textContent);
-    cells.stage.textContent = file.phase === 'counting' ? `${file.stage}（${format(file.countedReads || 0)} リード確認済み）` : file.stage || labels[file.state];
+    const stage = file.stage || labels[file.state];
+    cells.stage.textContent = file.phase === 'counting' ? `${stage}（${format(file.countedReads || 0)} リード確認済み）`
+      : file.activeBatches > 1 ? `${stage}（${format(file.activeBatches)} バッチ同時処理）` : stage;
     cells[3].textContent = file.inputReads === null ? format(file.totalReads) : `${format(file.totalReads)} / ${format(file.inputReads)}`;
     cells[4].textContent = format(file.assignedReads);
   }

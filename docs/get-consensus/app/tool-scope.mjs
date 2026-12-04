@@ -16,24 +16,28 @@ export function toolScope(tools, { label = '', signal, options, onProgress = () 
       isMemoryAllocationError(result.stderr) ? { code: 'WASM_MEMORY' } : {});
     return result;
   };
-  const align = async (records, onProgress = () => {}) => {
-    signal?.throwIfAborted(); onCommand(); emit(`MAFFT: ${records.length} 配列をアラインメント`);
-    const input = fasta(records), settings = { args: [...(options.adjustDirection ? ['--adjustdirection'] : []), '--auto'], signal, onProgress: step => {
+  const align = async (records, onProgress = () => {}, { signal: alignmentSignal = signal, logs: alignmentLogs = logs, warnings: alignmentWarnings = warnings } = {}) => {
+    alignmentSignal?.throwIfAborted(); onCommand(); emit(`MAFFT: ${records.length} 配列をアラインメント`);
+    const input = fasta(records), settings = { args: [...(options.adjustDirection ? ['--adjustdirection'] : []), '--auto'], signal: alignmentSignal, onProgress: step => {
       if (typeof step.fraction === 'number') { onProgress(step); emit(`MAFFT ${step.command}: ${step.completedSteps} / ${step.totalSteps ?? '?'} 段階完了`); }
     } };
+    const isolatedAtStart = isolatedMafft;
     let result;
     try {
-      result = await tools.align(input, { ...settings, isolatedStages: isolatedMafft });
+      result = await tools.align(input, { ...settings, isolatedStages: isolatedAtStart });
       if (result.exitCode) throw new Error(`MAFFT に失敗しました。\n${result.stderr}`);
     }
     catch (error) {
-      signal?.throwIfAborted();
-      if (isolatedMafft || !isMemoryAllocationError(error)) throw error;
-      warn('メモリー不足: MAFFTの各段階のWorkerを終了してから次を実行する方法で再試行します。');
+      alignmentSignal?.throwIfAborted();
+      if (isolatedAtStart || !isMemoryAllocationError(error)) throw error;
+      if (!isolatedMafft) {
+        const warning = 'メモリー不足: MAFFTの各段階のWorkerを終了してから次を実行する方法で再試行します。';
+        alignmentWarnings.push(warning); emit(warning);
+      }
       isolatedMafft = true; onCommand(); result = await tools.align(input, { ...settings, isolatedStages: true });
       if (result.exitCode) throw new Error(`MAFFT に失敗しました。\n${result.stderr}`);
     }
-    logs.push(`${label ? `[${label}] ` : ''}$ mafft --auto (${records.length} sequences)\n${result.stderr}\n`);
+    alignmentLogs.push(`${label ? `[${label}] ` : ''}$ mafft --auto (${records.length} sequences)\n${result.stderr}\n`);
     return result.stdout;
   };
   return { files, logs, warnings, save, emit, warn, run, align };
