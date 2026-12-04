@@ -68,11 +68,29 @@ test('multiple FASTQs share batch slots past the file count and merge in input o
   const expected=partlyProcessed.files.reduce((sum,file)=>sum+file.fraction*Math.max(1,file.size),0)/(files[0].size+files[1].size+1);
   assert.equal(partlyProcessed.fraction,expected);
 });
-test('idle slots move to the last FASTQ after starting with more files than CPU cores',async()=>{
+test('idle slots move to the last FASTQ after starting with more files than CPU cores',{timeout:5000},async()=>{
   const short=text.split('\n').slice(0,20).join('\n')+'\n';
   const files=[new File([text],'long.fq'),...Array.from({length:4},(_,index)=>new File([short],`short-${index}.fq`))];
   const tools=slots(),progress=[];
-  const result=await runFileBatches({files,options,environment:{...environment,hardwareConcurrency:3},createSlot:tools.createSlot,onProgress:p=>progress.push(p)});
+  let finishShort,finishLong;
+  const shortGate=new Promise(resolve=>{finishShort=resolve;});
+  const longGate=new Promise(resolve=>{finishLong=resolve;});
+  const result=await runFileBatches({files,options,environment:{...environment,hardwareConcurrency:3},
+    createSlot(){
+      const slot=tools.createSlot();
+      return {...slot,async run(file,notify){
+        await (file.name.startsWith('long.fq.') ? longGate : shortGate);
+        return slot.run(file,notify);
+      }};
+    },
+    onProgress(p){
+      progress.push(p);
+      // Observe the initial file lanes before allowing short files to finish.
+      if(p.activeFiles===3)finishShort();
+      // Keep the long source busy until it claims all three lanes in the tail.
+      if(p.completedFiles===4&&p.files[0].activeBatches===3)finishLong();
+    },
+  });
   assert.equal(result.results.map(batch=>batch.contents).join(''),text+short.repeat(4));
   assert.equal(result.execution.maxActiveFiles,3);
   assert.equal(result.execution.maxActiveBatches,3);
