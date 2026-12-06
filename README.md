@@ -293,7 +293,7 @@ FASTQの読み込み・品質別クラスタリングの準備・結果の解析
 
 get-consensusの同時処理数はCPU数・ファイル数・推定メモリー量で調整します。ブラウザのRAM概算の25%（取得できない場合は512 MiB）を目安に、1 Workerあたり192 MiBにDBと入力の見積もりを加えます。get-consensusは全リードを保持するため、大きなFASTQほど開始時の並列数を抑えます。gzip入力は圧縮サイズの32倍、未圧縮入力は8倍を見積もります。`run.json` と保存した結果HTMLにCPU数・自動／手動・実際の最大並列数・メモリー見積もりを記録します。
 
-解析済みサンプルの全リードは、サンプルWorkerの終了時に解放します。BLAST集計では元のFASTQを再読み込みし、実行枠が空くと同じFASTQの別バッチも並列に検索します。検索に使う配列の保持は少数のバッチに制限し、カウントとBLAST出力は入力順に確定します。重複ID検査用のID集合は保持し、gzip入力はこの段階で再び展開します。実際の最大同時BLASTバッチ数は `run.json` の `concurrency.blastBatchPeak` に記録します。ツールの標準出力は固定サイズのバイト配列で受け取り、大きなSAMやpileupをJavaScriptの数値配列に溜めません。
+解析済みサンプルの全リードは、サンプルWorkerの終了時に解放します。BLAST集計では元のFASTQを再読み込みし、実行枠が空くと同じFASTQの別バッチも並列に検索します。検索に使う配列の保持は少数のバッチに制限します。各バッチが終わるたびにヒット数を集計して生のBLAST出力を破棄し、バッチごとの集計値をFASTQの入力順に加算します。重複ID検査用のID集合は保持し、gzip入力はこの段階で再び展開します。実際の最大同時BLASTバッチ数は `run.json` の `concurrency.blastBatchPeak` に記録します。ツールの標準出力は固定サイズのバイト配列で受け取り、大きなSAMやpileupをJavaScriptの数値配列に溜めません。
 
 ハプロタイプ判定用のリード名付きpileupは、判定に使う変異位置だけを `samtools mpileup -l` で出力します。BAMは従来どおり順に走査し、深度上限8000・フラグ・品質フィルターは保持します。全位置のリード名と位置ごとのID集合を保持する必要がなくなり、通常の変異判定用 `round3.mpileup` は従来どおり保存します。
 
@@ -314,7 +314,8 @@ WASMのメモリー確保が失敗した場合は、同時処理上限を半分�
 | `all.cnt.seq.qual.decisions.tsv` | 2 サンプル以上での各比較の配列同一率・p 値・統合判定 |
 | `get-consensus-results.html` | 結果表・サンプル別の結果・実行条件・ログ・アラインメントを含む、単独で開ける結果ページ |
 | `output-consensus-viewer.html` | 単独で開けるアラインメントビューアー |
-| `work/` / `work-blast/` | 中間結果、BAM / BAI / FAI、VCF、検索結果 |
+| `work/` | 中間結果、BAM / BAI / FAI、VCF |
+| `work-blast/*.cnt` | サンプル別のBLAST割当数 |
 | `run.json` / `pipeline.log` | 条件・バージョン・ログ |
 
 結果画面の「ファイルを保存」から `all.cnt.seq.qual.clust.txt` を単体で保存できます。ZIP内の同名ファイルと、rRNA annotationへの受け渡しで使用する内容は同一です。

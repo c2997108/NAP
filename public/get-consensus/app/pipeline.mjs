@@ -9,7 +9,6 @@ import { ConsensusProgress } from './progress.mjs';
 import { ConsensusSamples } from './sample-client.mjs';
 import { fileParallelPlan } from '../../shared/parallel-settings.mjs';
 import { resultBytes } from '../../shared/result-memory.mjs';
-import { outputBlob } from '../../shared/output-blob.mjs';
 import { toolScope } from './tool-scope.mjs';
 import { isMemoryAllocationError } from './memory.mjs';
 import { clusterAbundance, RAW_COUNT_TABLE, CLUSTERED_COUNT_TABLE, CLUSTER_DECISIONS } from './abundance-clustering.mjs';
@@ -30,6 +29,8 @@ export function validateOptions(options={}) {
   if(!['plus','both'].includes(o.strand)) throw new Error('strand が不正です。');
   return o;
 }
+const subjectEncoder=new TextEncoder(),subjectDecoder=new TextDecoder('utf-8',{ignoreBOM:true});
+
 export function blastCounts(text,{blastIdentity=.9,minBitscore=200}={}) {
   const queries=new Map(),counts=new Map();
   for(const line of text.trim().split('\n')) {
@@ -43,7 +44,12 @@ export function blastCounts(text,{blastIdentity=.9,minBitscore=200}={}) {
   for(const {rows} of queries.values()) {
     const valid=rows.filter(r=>r.identity>=blastIdentity*100 && r.bit>=minBitscore); if(!valid.length) continue;
     const shortest=Math.min(...valid.map(r=>r.length)),ties=valid.filter(r=>r.length===shortest);
-    for(const hit of ties) counts.set(hit.subject,(counts.get(hit.subject)||0)+1/ties.length);
+    for(const {subject} of ties) {
+      const previous=counts.get(subject);
+      // Copy new keys so a substring cannot keep the entire BLAST output live.
+      const key=previous===undefined ? subjectDecoder.decode(subjectEncoder.encode(subject)) : subject;
+      counts.set(key,(previous??0)+1/ties.length);
+    }
     assigned++;
   }
   return {counts,assigned};
@@ -189,19 +195,16 @@ export class ConsensusPipeline {
     const finished=new Map();
     const limit=runBatch ? Math.max(1,Math.min(batchConcurrency,Math.ceil(sample.reads/o.batchSize))) : 1;
     const base=`work-blast/${name}`;
-    let completed=0,committed=0,part=0,batchLimit=o.batchSize,exhausted=false,commitWork=Promise.resolve();
+    let completed=0,committed=0,batchLimit=o.batchSize,exhausted=false;
 
-    const commit=async()=>{
-      // Artifact names and floating-point additions follow the input order,
-      // even when a later batch returns first.
+    const commit=()=>{
+      // Add each search's counts in input order to preserve fractional totals,
+      // including batches that were split and retried.
       while(finished.has(committed)) {
         const result=finished.get(committed);
         finished.delete(committed);committed+=result.length;
         logs.push(...result.logs);warnings.push(...result.warnings);
-        for(const output of result.parts) {
-          files.set(`${base}/part${String(++part).padStart(4,'0')}.blastn`,output);
-          const text=output.napOutput==='byte-parts' ? decode(output.parts[0]) : await output.text();
-          const assignment=blastCounts(text,o);
+        for(const assignment of result.assignments) {
           sample.assigned+=assignment.assigned;
           for(const [id,count] of assignment.counts)counts.set(id,(counts.get(id)||0)+count);
         }
@@ -227,7 +230,7 @@ export class ConsensusPipeline {
       const {value,done}=await batches.next();
       if(done){exhausted=true;return null;}
       const {records,start}=value;
-      const {run,warn,logs,warnings}=scope(batchSignal),parts=[];
+      const {run,warn,logs,warnings}=scope(batchSignal),assignments=[];
       const search=async (reads,offset)=>{
         onProgress({message:`${name}: BLAST ${offset+1}〜${offset+reads.length} / ${sample.reads} reads`});
         let result;
@@ -245,7 +248,7 @@ export class ConsensusPipeline {
           return;
         }
         batchSignal.throwIfAborted();
-        parts.push(outputBlob([result.stdout]));
+        assignments.push(blastCounts(result.stdout,o));
         completed+=reads.length;
         onProgress({step:{stage:'blast',fraction:completed/sample.reads,detail:`${completed}/${sample.reads} reads 処理済み`,extra:{processedReads:completed}},message:`${name}: BLAST ${completed}/${sample.reads} reads 完了`});
       };
@@ -255,7 +258,7 @@ export class ConsensusPipeline {
         await search(offset===0 && end===records.length ? records : records.slice(offset,end),start+offset);
         offset=end;
       }
-      return {start,length:records.length,parts,logs,warnings};
+      return {start,length:records.length,assignments,logs,warnings};
     };
     const runLane=async()=>{
       try {
@@ -264,8 +267,7 @@ export class ConsensusPipeline {
           workSignal.throwIfAborted();
           if(!result)return;
           finished.set(result.start,result);
-          commitWork=commitWork.then(commit);
-          await commitWork;
+          commit();
         }
       } catch(error) {controller.abort(error);}
     };

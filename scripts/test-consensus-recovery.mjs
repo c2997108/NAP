@@ -78,13 +78,18 @@ try {
       return tools.run(tool,args,settings);
     }};
     const recoveredBlast=await new ConsensusPipeline({tools:limitedTools}).searchSample(job(),optionsBlast);
-    const hits=async result=>(await Promise.all([...result.local.files].filter(([name])=>name.endsWith('.blastn')).map(([,blob])=>blob.text()))).join('');
-    if(await hits(baseline)!==await hits(recoveredBlast) || JSON.stringify([...baseline.counts])!==JSON.stringify([...recoveredBlast.counts]) || recoveredBlast.sample.assigned!==12 || recoveredBlast.local.warnings.length!==3)throw Error('BLAST retry changes hits or counts');
-    return {mafft:{sameAlignment:true,recovered:true,warnings:scope.warnings,peakWorkers:peak,remainingWorkers:active},pileup:{fullBytes:full.stdout.length,filteredBytes:filtered.stdout.length,sameRows:true,sameHaplotypes:true,haplotypes:selected.haplotypes.length},blast:{sameHits:true,sameCounts:true,assigned:recoveredBlast.sample.assigned,warnings:recoveredBlast.local.warnings}};
+    const expectedCountFile='id\tS\nref0\t6\nref1\t6\n';
+    for(const result of [baseline,recoveredBlast]) {
+      if([...result.local.files.keys()].some(name=>name.endsWith('.blastn')))throw Error('A raw BLAST output file was saved');
+      const countFile=await result.local.files.get('work-blast/S.cnt')?.text();
+      if(countFile!==expectedCountFile || result.counts.size!==2 || result.counts.get('ref0')!==6 || result.counts.get('ref1')!==6 || result.sample.assigned!==12)throw Error('BLAST assignments differ from the fixture counts');
+    }
+    if(recoveredBlast.local.warnings.length!==3)throw Error('BLAST allocation retry did not split every failed batch');
+    return {mafft:{sameAlignment:true,recovered:true,warnings:scope.warnings,peakWorkers:peak,remainingWorkers:active},pileup:{fullBytes:full.stdout.length,filteredBytes:filtered.stdout.length,sameRows:true,sameHaplotypes:true,haplotypes:selected.haplotypes.length},blast:{sameCountFile:true,sameCounts:true,rawFilesSaved:0,assigned:recoveredBlast.sample.assigned,warnings:recoveredBlast.local.warnings}};
   });
   assert.ok(report.pileup.filteredBytes < report.pileup.fullBytes / 100);
   await writeFile(new URL('consensus-recovery-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),browser:browser.version(),...report},null,2)+'\n');
   console.log('PASS real MAFFT allocation recovery preserves alignment and releases each stage worker');
   console.log(`PASS real samtools restricted pileup preserves reads/depth/haplotypes (${report.pileup.fullBytes} -> ${report.pileup.filteredBytes} bytes)`);
-  console.log('PASS real BLAST allocation recovery preserves every hit and count after splitting failed batches');
+  console.log('PASS real BLAST allocation recovery preserves fixture counts after splitting failed batches and saves no raw hit files');
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

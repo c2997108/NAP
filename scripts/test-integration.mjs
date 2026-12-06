@@ -342,6 +342,9 @@ try {
   const archiveEvent=page.waitForEvent('download');await consensus.locator('#zip').click();
   const archiveDownload=await archiveEvent;await archiveDownload.saveAs(path.join(output,'nap-consensus.zip'));
   const archive=unzipSync(await readFile(path.join(output,'nap-consensus.zip')));
+  assert.ok(!Object.keys(archive).some(name=>name.endsWith('.blastn')));
+  assert.deepEqual(Object.keys(archive).filter(name=>name.startsWith('work-blast/')).sort(),
+    ['work-blast/nap_demo_A.cnt','work-blast/nap_demo_B.cnt']);
   assert.equal(strFromU8(archive['all.cnt.seq.qual.clust.txt']),await readFile(txtPath,'utf8'));
   assert.ok(archive['all.cnt.seq.qual.txt']);assert.ok(archive['all.cnt.seq.qual.decisions.tsv']);
   assert.ok(archive['output-consensus.fasta']);assert.ok(archive['all.cnt.seq.qual.clust.xlsx']);assert.ok(archive['output-consensus-viewer.html']);assert.ok(archive['get-consensus-results.html']);

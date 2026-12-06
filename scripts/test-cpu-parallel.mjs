@@ -285,22 +285,28 @@ try {
       },50);
     });
     const elapsedMs=performance.now()-started;
+    const rawBlastFiles=[...result.files.keys()].filter(name=>name.endsWith('.blastn'));
     const artifacts=await Promise.all([...result.files]
-      .filter(([name])=>/^(work-blast\/|all\.cnt.*\.txt$)/.test(name))
+      .filter(([name])=>/^(work-blast\/[^/]+\.cnt|all\.cnt.*\.txt)$/.test(name))
       .map(async ([name,blob])=>[name,[...new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))].map(v=>v.toString(16).padStart(2,'0')).join('')]));
-    return {elapsedMs,blastElapsedMs:blastFinished-blastStarted,plan,samples:result.manifest.samples,concurrency:result.manifest.concurrency,artifacts,
+    const countsTable=await result.files.get('all.cnt.txt').text();
+    const [countHeader,...countRows]=countsTable.trimEnd().split('\n').map(line=>line.split('\t').slice(1));
+    const countTotals=Object.fromEntries(countHeader.map((name,index)=>[name,countRows.reduce((sum,row)=>sum+Number(row[index]),0)]));
+    return {elapsedMs,blastElapsedMs:blastFinished-blastStarted,plan,samples:result.manifest.samples,concurrency:result.manifest.concurrency,artifacts,rawBlastFiles,countTotals,
       blast:[...audit.slice(8,11)],longBlast:[...audit.slice(12,15)],remainingWorkers:getWorkerMemory().workers};
   },{parallelSamples,fileCount,cancelDuringBlast});
   const blastSerial=await blastRun(1),blastParallel=await blastRun(4),blastTail=await blastRun(2,2);
   assert.deepEqual(blastSerial.samples.map(sample=>sample.assigned),[2400]);
   assert.deepEqual(blastParallel.samples,blastSerial.samples);
-  assert.deepEqual(blastParallel.artifacts,blastSerial.artifacts,'BLAST parts and counts match serial in the original file order');
-  assert.equal(blastSerial.artifacts.filter(([name])=>name.endsWith('.blastn')).length,8);
+  assert.deepEqual(blastParallel.artifacts,blastSerial.artifacts,'Saved count files match serial in the original file order');
   assert.equal(blastSerial.blast[1],1);
   assert.ok(blastParallel.longBlast[1]>=Math.min(2,blastParallel.concurrency.blastBatchLimit),'One FASTQ overlaps independent native BLAST batches');
   assert.deepEqual(blastTail.samples.map(sample=>sample.assigned),[2400,300]);
   assert.ok(blastTail.longBlast[1]>=Math.min(2,blastTail.concurrency.blastBatchLimit),'The long FASTQ uses freed slots when the short FASTQ completes');
   for(const report of [blastSerial,blastParallel,blastTail]){
+    assert.deepEqual(report.rawBlastFiles,[],'Raw BLAST output is omitted from results');
+    assert.deepEqual(report.countTotals,Object.fromEntries(report.samples.map(sample=>[sample.name,sample.assigned])));
+    for(const sample of report.samples) assert.ok(report.artifacts.some(([name])=>name===`work-blast/${sample.name}.cnt`),'Per-sample count file is saved');
     assert.equal(report.blast[2],report.samples.length===1 ? 8 : 9);
     assert.ok(report.blastElapsedMs>0,'The displayed BLAST stage began and completed');
     const {blastBatchLimit,blastBatchPeak}=report.concurrency;
@@ -309,7 +315,7 @@ try {
     assert.equal(report.blast[0],0);
     assert.equal(report.remainingWorkers,0);
   }
-  console.log(`PASS BLAST overlaps ${blastParallel.longBlast[1]} native calls in one FASTQ (BLAST stage ${Math.round(blastSerial.blastElapsedMs)} ms serial, ${Math.round(blastParallel.blastElapsedMs)} ms parallel), identical saved parts and tail slot reuse`);
+  console.log(`PASS BLAST overlaps ${blastParallel.longBlast[1]} native calls in one FASTQ (BLAST stage ${Math.round(blastSerial.blastElapsedMs)} ms serial, ${Math.round(blastParallel.blastElapsedMs)} ms parallel), identical saved counts, no raw hit files, and tail slot reuse`);
   const blastCancelled=await blastRun(4,1,true);
   assert.equal(blastCancelled.busy,false);assert.equal(blastCancelled.hasResult,false);assert.equal(blastCancelled.remainingWorkers,0);
   console.log('PASS cancelling an active BLAST batch run releases every worker');
