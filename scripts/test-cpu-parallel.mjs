@@ -339,7 +339,7 @@ try {
     });
     rows.push({id:'different',seq:'T'.repeat(length),qual:'I'.repeat(length),counts:[1,1]});
     const unitRows=[
-      [27,21,19,16,21,22], [13,19,21,24,19,18], [13,19,21,24,19,18],
+      [27,21,19,16,21,22], [7,19,27,24,19,18], [7,19,27,24,19,18], [13,19,21,24,19,18],
     ].map((counts,index)=>({id:`simulation_${index}`,seq:'ACGT'.repeat(10),qual:'I'.repeat(40),counts}));
     const options={minIdentity:90,alpha:.01};
     const compare=async(input, sampleCount, parallelLimit)=>{
@@ -377,12 +377,15 @@ try {
   assert.equal(abundance.serial.summary.clusters,2);
   assert.equal(abundance.parallel.execution.peak,4);
   assert.ok(abundanceWorkers.length>=4);
-  assert.equal(abundance.simulationParallel.summary.simulatedTests,2);
+  assert.equal(abundance.simulationParallel.summary.simulatedTests,3);
   assert.ok(abundance.simulationParallel.execution.peak>=2);
   assert.ok(abundance.simulationParallel.peakMonteCarlo>=2,'Multiple Monte Carlo workers must be active concurrently');
-  const simulatedDecisions=abundance.simulationParallel.decisions.trimEnd().split('\n').slice(2).map(line=>line.split('\t'));
-  assert.deepEqual(simulatedDecisions.map(row=>row.slice(12)),Array(2).fill(['monte_carlo','1000000','0.01','merge']));
-  assert.ok(simulatedDecisions.every(row=>Number(row[11])>.23&&Number(row[11])<.27));
+  const simulatedDecisions=abundance.simulationParallel.decisions.trimEnd().split('\n').map(line=>line.split('\t')).filter(row=>row[12]==='monte_carlo');
+  assert.deepEqual(simulatedDecisions.map(row=>[row[1],...row.slice(11)]),[
+    ['simulation_1','0.00905990940090599','monte_carlo','100000','0.01','keep'],
+    ['simulation_2','0.00918990810091899','monte_carlo','100000','0.01','keep'],
+    ['simulation_3','0.2521747825217478','monte_carlo','10000','0.01','merge'],
+  ]);
   assert.equal(abundance.fallback.execution.fallback,true);
   assert.equal(abundance.cancelled,true);
   assert.equal(abundance.remainingWorkers,0);

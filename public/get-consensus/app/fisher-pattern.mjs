@@ -1,5 +1,9 @@
 const exactWorkLimit = 250_000;
-const replicates = 1_000_000;
+const pilotReplicates = 10_000;
+const refinedReplicates = 100_000;
+const maxReplicates = 1_000_000;
+const randomGridSize = 2 ** 32;
+const randomGridStep = 1 / randomGridSize;
 const smallFactorials = [0];
 for (let n = 1; n < 32; n++) smallFactorials[n] = smallFactorials[n - 1] + Math.log(n);
 
@@ -62,7 +66,16 @@ async function exactPValue(columns, suffix, rowTotal, observed, checkpoint) {
   return Math.min(1, sum);
 }
 
-function prepareSampler(population, successes, draws, weights) {
+function acceptanceCutoff(logLimit) {
+  // Find the last point on the seeded RNG's grid accepted by the original
+  // logarithm comparison. Math.exp is only a starting guess.
+  let point = Math.floor(Math.exp(Math.min(0, logLimit)) * randomGridSize);
+  while (Math.log(point * randomGridStep) > logLimit) point--;
+  while (point < randomGridSize && Math.log((point + 1) * randomGridStep) <= logLimit) point++;
+  return point * randomGridStep;
+}
+
+function prepareSampler(population, successes, draws, weights, reuseCutoffs) {
   const min = Math.max(0, draws - (population - successes)), max = Math.min(draws, successes);
   if (min === max) return () => min;
   const probability = successes / population;
@@ -81,8 +94,16 @@ function prepareSampler(population, successes, draws, weights) {
   const rightMass = Math.exp(rightWeight) * rightRatio / (1 - rightRatio);
   const centerMass = high - low + 1, rightStart = centerMass + leftMass;
   const proposalMass = rightStart + rightMass;
-  let relativeWeights;
-  if (max - min < 64) {
+  let cutoffs, relativeWeights;
+  if (max - min < 64 && reuseCutoffs) {
+    cutoffs = new Float64Array(max - min + 1);
+    for (let count = min; count <= max; count++) {
+      let envelope = 0;
+      if (count < low) envelope = leftWeight + (low - count) * leftSlope;
+      else if (count > high) envelope = rightWeight + (count - high) * rightSlope;
+      cutoffs[count - min] = acceptanceCutoff(weight(count) - modeWeight - envelope);
+    }
+  } else if (max - min < 64) {
     relativeWeights = new Float64Array(max - min + 1);
     for (let count = min; count <= max; count++) relativeWeights[count - min] = weight(count) - modeWeight;
   }
@@ -102,44 +123,69 @@ function prepareSampler(population, successes, draws, weights) {
         count = high + distance;
         envelope = rightWeight + distance * rightSlope;
       }
-      if (count >= min && count <= max && Math.log(random()) <= (relativeWeights?.[count - min] ?? (weight(count) - modeWeight)) - envelope) return count;
+      if (count < min || count > max) continue;
+      const uniform = random();
+      if (cutoffs) {
+        const cutoff = cutoffs[count - min];
+        if (uniform <= cutoff) return count;
+        if (uniform >= cutoff + randomGridStep) continue;
+      }
+      // Other RNGs can return floats between the adjacent grid points.
+      if (Math.log(uniform) <= (relativeWeights?.[count - min] ?? (weight(count) - modeWeight)) - envelope) return count;
     }
   };
 }
 
-function columnSampler(population, successes, weights, cacheSize, random) {
+function columnSampler(population, successes, weights, cacheSize, random, reuseCutoffs) {
   const cache = new Array(cacheSize);
   return draws => {
     const slot = draws % cache.length;
     let entry = cache[slot];
     if (entry?.draws !== draws) {
-      entry = { draws, sample: prepareSampler(population, successes, draws, weights) };
+      entry = { draws, sample: prepareSampler(population, successes, draws, weights, reuseCutoffs) };
       cache[slot] = entry;
     }
     return entry.sample(random);
   };
 }
 
-async function simulatedPValue(columns, suffix, rowTotal, observed, random, checkpoint) {
+async function simulatedPValue({ columns, suffix, rowTotal, observed }, { alpha, random, checkpoint, initialReplicates }) {
   const weights = columnWeights(columns, rowTotal);
   const last = columns.length - 1;
   // The cache stores deterministic setup only. Rejection sampling still uses
   // the same random draws, in order, even for the same margins across tests.
   const cacheSize = Math.max(1, Math.min(128, Math.floor(4096 / last), rowTotal + 1));
-  const samplers = columns.slice(0, last).map((total, i) => columnSampler(suffix[i], total, weights[i], cacheSize, random));
-  let asExtreme = 0;
-  for (let replicate = 0; replicate < replicates; replicate++) {
-    if ((replicate & 4095) === 0) await checkpoint();
-    let remaining = rowTotal, weight = 0;
-    for (let i = 0; i < last; i++) {
-      const count = samplers[i](remaining);
-      weight += weights[i]?.[count] ?? logChoose(columns[i], count);
-      remaining -= count;
+  const finiteCorrection = (suffix[0] - rowTotal) / (suffix[0] - 1);
+  const samplers = columns.slice(0, last).map((total, i) => {
+    const share = suffix[i] / suffix[0];
+    // Precompute cutoffs when the possible or typical draw counts fit the cache.
+    const typicalWidth = 8 * Math.sqrt(rowTotal * share * (1 - share) * finiteCorrection);
+    const reuseCutoffs = rowTotal < cacheSize || typicalWidth <= cacheSize;
+    return columnSampler(suffix[i], total, weights[i], cacheSize, random, reuseCutoffs);
+  });
+  let completed = 0, asExtreme = 0;
+  const sampleUntil = async target => {
+    for (; completed < target; completed++) {
+      if ((completed & 4095) === 0) await checkpoint();
+      let remaining = rowTotal, weight = 0;
+      for (let i = 0; i < last; i++) {
+        const count = samplers[i](remaining);
+        weight += weights[i]?.[count] ?? logChoose(columns[i], count);
+        remaining -= count;
+      }
+      weight += weights[last]?.[remaining] ?? logChoose(columns[last], remaining);
+      if (weight <= observed + 3.45254e-7) asExtreme++;
     }
-    weight += weights[last]?.[remaining] ?? logChoose(columns[last], remaining);
-    if (weight <= observed + 3.45254e-7) asExtreme++;
+    return (asExtreme + 1) / (completed + 1);
+  };
+  let pValue = await sampleUntil(initialReplicates);
+  if (initialReplicates === pilotReplicates) {
+    // Preserve the .007–.013 test at alpha .01 and scale its width by the
+    // binomial standard error when the configured threshold differs.
+    const halfWidth = .003 * Math.sqrt(alpha * (1 - alpha) / (.01 * .99));
+    if (pValue >= alpha - halfWidth && pValue <= alpha + halfWidth) pValue = await sampleUntil(refinedReplicates);
   }
-  return (asExtreme + 1) / (replicates + 1);
+  return { pValue, method: 'monte_carlo', replicates: completed };
 }
 
 export async function prepareFisherPattern(a, b, { checkpoint }) {
@@ -164,12 +210,14 @@ export async function prepareFisherPattern(a, b, { checkpoint }) {
   return { method: 'monte_carlo', columns, suffix, rowTotal, observed };
 }
 
-export async function finishFisherPattern(prepared, { alpha, random, checkpoint }) {
+export async function finishFisherPattern(prepared, { alpha = .01, random, checkpoint }) {
   if (prepared?.method !== 'monte_carlo') return prepared;
-  if (alpha <= 1 / (replicates + 1)) throw Error(`p 値の下限 ${alpha} に対して、モンテカルロ法の分解能が不足しています。`);
-  const { columns, suffix, rowTotal, observed } = prepared;
-  const pValue = await simulatedPValue(columns, suffix, rowTotal, observed, random, checkpoint);
-  return { pValue, method: 'monte_carlo', replicates };
+  if (alpha <= 1 / (maxReplicates + 1)) throw Error(`p 値の下限 ${alpha} に対して、モンテカルロ法の分解能が不足しています。`);
+  // A small threshold needs enough trials for the smallest attainable p-value.
+  let initialReplicates = pilotReplicates;
+  if (alpha <= 1 / (refinedReplicates + 1)) initialReplicates = maxReplicates;
+  else if (alpha <= 1 / (pilotReplicates + 1)) initialReplicates = refinedReplicates;
+  return simulatedPValue(prepared, { alpha, random, checkpoint, initialReplicates });
 }
 
 export async function fisherPattern(a, b, options) {

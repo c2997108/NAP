@@ -1,13 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clusterAbundance } from '../public/get-consensus/app/abundance-clustering.mjs';
-import { fisherPattern } from '../public/get-consensus/app/fisher-pattern.mjs';
+import { finishFisherPattern, fisherPattern } from '../public/get-consensus/app/fisher-pattern.mjs';
 import { encodeSequence, globalIdentity } from '../public/get-consensus/app/global-identity.mjs';
 import { validateOptions } from '../public/get-consensus/app/pipeline.mjs';
 
 const defaults = { minIdentity: 90, alpha: .01 };
 const reference = 'ACGT'.repeat(10);
 const row = (id, seq, counts) => ({ id, seq, qual: 'Q'.repeat(seq.length), counts, total: counts.reduce((sum, n) => sum + n, 0) });
+
+function seededRandom() {
+  let state = 1, draws = 0;
+  return {
+    random() {
+      draws++;
+      state = Math.imul(1664525, state) + 1013904223 | 0;
+      return ((state >>> 0) + .5) / 4294967296;
+    },
+    snapshot: () => ({ state, draws }),
+  };
+}
 
 test('abundance clustering matches the upstream decisions and retains fractional counts', async () => {
   const rows = [
@@ -54,12 +66,7 @@ test('global identity uses Needle end-gap penalties and includes gap columns in 
 });
 
 test('exact and simulated Fisher–Freeman–Halton p-values agree with R', async () => {
-  let state = 1, draws = 0;
-  const random = () => {
-    draws++;
-    state = Math.imul(1664525, state) + 1013904223 | 0;
-    return ((state >>> 0) + .5) / 4294967296;
-  };
+  const { random, snapshot } = seededRandom();
   const options = { alpha: .01, random, checkpoint: async () => {} };
   const fisher = await fisherPattern([1, 9], [11, 3], options);
   assert.equal(fisher.method, 'exact');
@@ -69,12 +76,50 @@ test('exact and simulated Fisher–Freeman–Halton p-values agree with R', asyn
   assert.ok(Math.abs(exact.pValue - .14529914529914539) < 1e-12);
   const simulated = await fisherPattern([27, 21, 19, 16, 21, 22], [13, 19, 21, 24, 19, 18], options);
   assert.equal(simulated.method, 'monte_carlo');
-  assert.equal(simulated.replicates, 1_000_000);
+  assert.equal(simulated.replicates, 10_000);
   assert.ok(Math.abs(simulated.pValue - .24822120494662209) < .002);
-  // Preserve the historical stream for the next simulated comparison.
-  assert.equal(simulated.pValue, .24840975159024842);
-  assert.equal(draws, 19_096_322);
-  assert.equal(state, 1_746_393_307);
+  assert.equal(simulated.pValue, 2471 / 10001);
+  assert.deepEqual(snapshot(), { state: 454422933, draws: 190292 });
+});
+
+test('Monte Carlo continues the random stream only near the configured threshold', async () => {
+  const cases = [
+    // p after 10,000 trials is 89/10,001, inside the default refinement interval.
+    { shift: 3, alpha: .01, pValue: 879 / 100001, replicates: 100_000 },
+    { shift: 4, alpha: .01, pValue: 15 / 10001, replicates: 10_000 },
+    // The pilot p of 1058/10,001 is inside the wider interval around alpha 0.1.
+    { shift: 1, alpha: .1, pValue: 10552 / 100001, replicates: 100_000 },
+  ];
+  for (const { shift, alpha, pValue, replicates } of cases) {
+    const { random, snapshot } = seededRandom();
+    const result = await fisherPattern([27 + shift, 21, 19, 16 - shift, 21, 22], [13 - shift, 19, 21, 24 + shift, 19, 18], {
+      alpha, random, checkpoint: () => {},
+    });
+    assert.deepEqual(result, { pValue, method: 'monte_carlo', replicates });
+    assert.deepEqual(snapshot(), replicates === 100_000
+      ? { state: 868994059, draws: 1910066 }
+      : { state: 454422933, draws: 190292 });
+  }
+});
+
+test('Monte Carlo retains smaller attainable p-values for very low thresholds', async () => {
+  const prepared = { method: 'monte_carlo', columns: [1, 1, 2], suffix: [4, 3, 2, 0], rowTotal: 1, observed: 0 };
+  const options = { random: () => 0, checkpoint: () => {} };
+  for (const [alpha, replicates] of [[1 / 10001, 100_000], [1 / 100001, 1_000_000]]) {
+    const result = await finishFisherPattern(prepared, { ...options, alpha });
+    assert.deepEqual(result, { pValue: 1 / (replicates + 1), method: 'monte_carlo', replicates });
+  }
+  await assert.rejects(finishFisherPattern(prepared, { ...options, alpha: 1 / 1000001 }), /分解能/);
+});
+
+test('Monte Carlo accepts a draw on the cutoff and rejects one just above it between grid points', async () => {
+  const prepared = { method: 'monte_carlo', columns: [1, 1, 1], suffix: [3, 2, 1, 0], rowTotal: 1, observed: 0 };
+  // In the first column, choosing one success has an acceptance probability of 1/2.
+  const draws = [.75, .5, .75, .5 + 2 ** -34, 0, 0, 0, 0];
+  let position = 0;
+  const result = await finishFisherPattern(prepared, { alpha: .01, random: () => draws[position++ % draws.length], checkpoint: () => {} });
+  assert.equal(position, 40_000);
+  assert.deepEqual(result, { pValue: 1, method: 'monte_carlo', replicates: 10_000 });
 });
 
 test('abundance settings use the upstream defaults and validate bounds', () => {
