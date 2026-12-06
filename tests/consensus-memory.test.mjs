@@ -165,8 +165,7 @@ test('BLAST allocation failures split only failed batches, preserve counts/order
   assert.equal(result.sample.assigned,10);assert.equal(result.counts.get('ref'),10);
   assert.equal(attempted[0].length,6);assert.deepEqual(attempted.slice(7).map(ids=>ids.length),[2,2]);
   assert.equal(result.local.warnings.length,3);
-  assert.deepEqual([...result.local.files.keys()],['work-blast/S.cnt']);
-  assert.equal(await result.local.files.get('work-blast/S.cnt').text(),'id\tS\nref\t10\n');
+  assert.equal(result.local.files.size,0);
   let calls=0;
   const impossible=new ConsensusPipeline({tools:{run:async()=>{calls++;throw Error('out of memory');}}});
   await assert.rejects(impossible.searchSample({file:input(fq.split('@B')[0]),name:'S',sample:{reads:1,assigned:0},dbFiles:{}},validateOptions()), /out of memory/);

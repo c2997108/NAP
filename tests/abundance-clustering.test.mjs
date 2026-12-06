@@ -41,6 +41,10 @@ test('abundance clustering matches the upstream decisions and retains fractional
   assert.deepEqual(lowIdentity.slice(11), ['NA', 'NA', 'NA', '0.01', 'low_identity']);
   assert.equal(roundedToZero[5], '0');
   assert.equal(roundedToZero.at(-1), 'no_test');
+  const withoutReport = await clusterAbundance(rows, 3, { ...defaults, recordDecisions: false });
+  assert.deepEqual(withoutReport.rows, result.rows);
+  assert.deepEqual(withoutReport.summary, result.summary);
+  assert.equal(withoutReport.decisions, undefined);
 });
 
 test('single samples pass through, and an empty multi-sample table has a decision header', async () => {

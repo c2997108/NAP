@@ -8,7 +8,7 @@ self.onmessage=async({data})=>{
   let pending,timer,last=0;
   const flush=()=>{clearTimeout(timer);timer=undefined;if(pending){self.postMessage({progress:pending});pending=undefined;last=performance.now();}};
   // Hundreds of samples otherwise send a full progress table on every native
-  // stage. Coalesce screen updates; complete command logs remain in pipeline.log.
+  // stage. Coalesce screen updates to keep the progress display responsive.
   const progress=value=>{pending=value;if(performance.now()-last>=60 || value.message?.includes('メモリー不足'))flush();else if(!timer)timer=setTimeout(flush,60-(performance.now()-last));};
   try {
     const result=await new ConsensusPipeline({onProgress:progress}).run(data.files,data.options,controller.signal,data.memoryContext);

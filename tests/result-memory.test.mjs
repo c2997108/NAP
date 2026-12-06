@@ -97,11 +97,11 @@ test('growing consensus outputs reduce later sample and BLAST jobs while preserv
   const run=async parallelSamples=>{
     let active=0;const starts=[],progress=[];
     const sampleJobs={async run(kind,{job}) {
-      if(kind==='blast')return {local:{files:new Map(),logs:[],warnings:[]},sample:job.sample,counts:new Map([['sample0_cluster',3]])};
+      if(kind==='blast')return {local:{files:new Map(),warnings:[]},sample:job.sample,counts:new Map([['sample0_cluster',3]])};
       active++;starts.push({name:job.name,active});await setImmediate();active--;
       // Simulate large saved artifacts through their size metadata; no large
       // allocation is needed to exercise the scheduling policy.
-      return {local:{files:new Map([[`work/${job.name}`,{size:200*MiB}]]),logs:[],warnings:[]},sample:{name:job.name,filename:job.file.name,reads:3},
+      return {local:{files:new Map([[`output-consensus-alignments/${job.name}.fasta.mafft`,{size:200*MiB}]]),warnings:[]},sample:{name:job.name,filename:job.file.name,reads:3},
         entries:[{id:job.name+'_cluster',seq,qual:'Z'.repeat(seq.length),count:3}],ties:0};
     }};
     const tools={async align(text){return {exitCode:0,stdout:text,stderr:''};},async run(tool,args,{files}) {

@@ -1,4 +1,4 @@
-import { escapeHtml, scriptJson, resultTable, settingsSection, filesSection, resultPage } from '../../shared/result-page.mjs';
+import { escapeHtml, scriptJson, resultTable, settingsSection, resultPage } from '../../shared/result-page.mjs';
 import { alignmentViewer } from './viewer.mjs';
 
 export const CONSENSUS_RESULT_PAGE = 'get-consensus-results.html';
@@ -22,8 +22,7 @@ export function consensusResultPage(result, logText = '') {
     ${settingsSection(displayOptions, optionLabels)}
     <section id="saved-alignment"><h2>アラインメント</h2><div id="alignment"></div><p class="hint">代表配列の名前を押すと対応するアラインメントを表示します。選択・拡大・差分の強調を保存後も使用できます。</p></section>
     ${manifest.nap ? `<section><h2>split-reads からの受け渡し情報</h2><details><summary>分割の条件・選択ファイルを確認</summary><pre>${escapeHtml(JSON.stringify(manifest.nap, null, 2))}</pre></details></section>` : ''}
-    <section><h2>実行情報</h2>${resultTable(['項目', '値'], [['解析開始', manifest.started], ['解析終了', manifest.finished], ...Object.entries(manifest.versions || {}).map(([name, version]) => [name, version])])}${manifest.concurrency ? `<details><summary>CPU・並列数・メモリーの実行情報</summary><pre>${escapeHtml(JSON.stringify(manifest.concurrency, null, 2))}</pre></details>` : ''}<details><summary>処理ログ</summary><pre id="saved-log">${escapeHtml(logText)}</pre></details></section>
-    ${filesSection([...result.files].map(([name, blob]) => ({ name, size: blob.size })))}`;
+    <section><h2>実行情報</h2>${resultTable(['項目', '値'], [['解析開始', manifest.started], ['解析終了', manifest.finished], ...Object.entries(manifest.versions || {}).map(([name, version]) => [name, version])])}${manifest.concurrency ? `<details><summary>CPU・並列数・メモリーの実行情報</summary><pre>${escapeHtml(JSON.stringify(manifest.concurrency, null, 2))}</pre></details>` : ''}${logText ? `<details><summary>進捗ログ（直近80件）</summary><pre id="saved-log">${escapeHtml(logText)}</pre></details>` : ''}</section>`;
   const script = `const savedViewer=(${alignmentViewer.toString()})(document.getElementById('alignment'),${scriptJson(alignments)});const sequenceIds=${scriptJson(rows.map(row => row.id))};document.querySelectorAll('#counts tbody tr').forEach((row,index)=>{const button=document.createElement('button');button.className='sequence-link';button.textContent=sequenceIds[index];button.onclick=()=>{savedViewer.select(sequenceIds[index]);document.getElementById('saved-alignment').scrollIntoView({behavior:'smooth'});};row.cells[0].replaceChildren(button);});`;
   return resultPage({ title: 'NAP · get-consensus 結果', body, script });
 }

@@ -2,11 +2,11 @@ import { bindCpuParallelism } from '../../shared/parallel-settings.mjs';
 import { defaults,validateOptions } from './pipeline.mjs';
 import { makeZipInWorker } from '../../shared/zip-client.mjs';
 import { resultBytes, retainedResultBytes } from '../../shared/result-memory.mjs';
-import { outputBlobs } from '../../shared/output-blob.mjs';
+import { asBlob } from '../../shared/output-blob.mjs';
 import { workbook } from './workbook.mjs';
 import { alignmentViewer,viewerHtml } from './viewer.mjs';
 import { CONSENSUS_RESULT_PAGE,consensusResultPage,clusteringSummary } from './result-page.mjs';
-import { RAW_COUNT_TABLE, CLUSTERED_COUNT_TABLE, CLUSTERED_WORKBOOK, CLUSTER_DECISIONS } from './abundance-clustering.mjs';
+import { RAW_COUNT_TABLE, CLUSTERED_COUNT_TABLE, CLUSTERED_WORKBOOK } from './abundance-clustering.mjs';
 const $=s=>document.querySelector(s),form=$('#options');
 bindCpuParallelism({mode:$('#parallel-mode'),input:form.elements.parallelSamples,hint:$('#parallel-hint'),manualDefault:defaults.parallelSamples});
 let selected=[],worker,result,busy=false,timer,started,viewer,history=[],xlsxUrl;
@@ -59,6 +59,14 @@ function setBusy(value) {
   else {clearInterval(timer);$('#elapsed').textContent=started?`${((Date.now()-started)/1000).toFixed(1)} 秒`:'';}
 }
 function releaseWorker(terminate = true) {if(worker){worker.onmessage=worker.onerror=null;if(terminate)worker.terminate();worker=null;}}
+function clearResult() {
+  result=null;
+  viewer?.dispose();viewer=null;$('#alignment').replaceChildren();
+  $('#counts').replaceChildren();$('#outputs').replaceChildren();
+  $('#results').hidden=true;$('#zip').disabled=true;
+  if(xlsxUrl) {URL.revokeObjectURL(xlsxUrl);xlsxUrl=null;}
+  $('#xlsx-download').removeAttribute('href');$('#xlsx-download').hidden=true;
+}
 function fail(error) {
   generation++;releaseWorker();setBusy(false);
   $('#consensus-abundance-progress').hidden=true;
@@ -76,9 +84,9 @@ function options() {
   return validateOptions(out);
 }
 async function finish(data,token,provenance) {
-  data.files=outputBlobs(data.files);
+  // Replace each worker payload as it is converted so earlier byte arrays can be released.
+  for(const [name,file] of data.files) data.files.set(name,asBlob(file));
   const excel=await workbook(data);
-  const savedLog=await data.files.get('pipeline.log')?.text() || '';
   if(token!==generation)return;
   if(provenance) {data.manifest.nap=provenance;data.files.set('run.json',new Blob([JSON.stringify(data.manifest,null,2)]));}
   result=data;$('#results').hidden=false;
@@ -114,10 +122,10 @@ async function finish(data,token,provenance) {
     const excluded=s.clusterMode==='quality'?`、品質条件で初回クラスタリングから ${s.skipped} reads を除外`:'';
     return `${s.filename}: ${s.reads} reads → ${s.round1} 初回 / ${s.round2} 統合 / ${s.haplotypes} ハプロタイプ、${s.assigned} reads を割当${excluded}`;
   }).join('\n');
-  viewer?.dispose();viewer=alignmentViewer($('#alignment'),alignments);
-  result.files.set(CONSENSUS_RESULT_PAGE,new Blob([consensusResultPage(result,savedLog)],{type:'text/html;charset=utf-8'}));
+  viewer=alignmentViewer($('#alignment'),alignments);
+  result.files.set(CONSENSUS_RESULT_PAGE,new Blob([consensusResultPage(result,history.join('\n'))],{type:'text/html;charset=utf-8'}));
   $('#outputs').replaceChildren();
-  for(const name of ['output-consensus.fastq','output-consensus.fasta','output-all-clusters.max.uc.fasta','all.cnt.txt',RAW_COUNT_TABLE,CLUSTERED_COUNT_TABLE,CLUSTERED_WORKBOOK,CLUSTER_DECISIONS,CONSENSUS_RESULT_PAGE,'output-consensus-viewer.html','run.json','pipeline.log']) {
+  for(const name of ['output-consensus.fastq','output-consensus.fasta','output-all-clusters.max.uc.fasta','all.cnt.txt',RAW_COUNT_TABLE,CLUSTERED_COUNT_TABLE,CLUSTERED_WORKBOOK,CONSENSUS_RESULT_PAGE,'output-consensus-viewer.html','run.json']) {
     if(!result.files.has(name))continue;
     const b=document.createElement('button');b.className='file-button';b.textContent=name;b.onclick=()=>download(name,result.files.get(name));$('#outputs').append(b);
   }
@@ -130,9 +138,7 @@ function chooseFiles(files,provenance=null) {
   if(next.some(file=>typeof file.name!=='string' || typeof file.size!=='number' || typeof file.stream!=='function' || typeof file.slice!=='function'))throw Error('FASTQのFileオブジェクトが必要です。');
   generation++;selected=next;inputProvenance=provenance?structuredClone(provenance):null;
   resetProgress();
-  result=null;viewer?.dispose();viewer=null;$('#results').hidden=true;$('#zip').disabled=true;
-  if(xlsxUrl) {URL.revokeObjectURL(xlsxUrl);xlsxUrl=null;}
-  $('#xlsx-download').removeAttribute('href');$('#xlsx-download').hidden=true;
+  clearResult();
   $('#status').classList.remove('error');filesChanged();
   status(provenance?`split-readsから${selected.length} FASTQを受け取りました。解析条件を確認して「解析を開始」を押してください。`:'FASTQを読み込みました。解析条件を確認してください。');
 }
@@ -149,9 +155,8 @@ $('#start').onclick=()=>{
   const token=++generation,provenance=inputProvenance?structuredClone(inputProvenance):null;
   try {
     const settings=options();if(!selected.length) throw Error('FASTQ を選択してください。');
-    if(xlsxUrl) {URL.revokeObjectURL(xlsxUrl);xlsxUrl=null;}
-    $('#xlsx-download').removeAttribute('href');$('#xlsx-download').hidden=true;
-    $('#status').classList.remove('error');$('#results').hidden=true;$('#zip').disabled=true;result=null;history=[];$('#log').textContent='';resetProgress();$('#consensus-progress-panel').hidden=false;setBusy(true);status('解析を開始しています…');
+    clearResult();
+    $('#status').classList.remove('error');history=[];$('#log').textContent='';resetProgress();$('#consensus-progress-panel').hidden=false;setBusy(true);status('解析を開始しています…');
     worker=new Worker(new URL('./pipeline-worker.mjs',import.meta.url),{type:'module'});
     worker.onerror=e=>{if(token===generation)fail(new Error(e.message));};
     worker.onmessage=({data})=>{

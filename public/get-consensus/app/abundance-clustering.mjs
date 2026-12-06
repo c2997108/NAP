@@ -7,7 +7,6 @@ import { mapParallel } from './parallel.mjs';
 export const RAW_COUNT_TABLE = 'all.cnt.seq.qual.txt';
 export const CLUSTERED_COUNT_TABLE = 'all.cnt.seq.qual.clust.txt';
 export const CLUSTERED_WORKBOOK = 'all.cnt.seq.qual.clust.xlsx';
-export const CLUSTER_DECISIONS = 'all.cnt.seq.qual.decisions.tsv';
 
 const decisionColumns = [
   'representative_id', 'candidate_id', 'representative_total', 'candidate_total',
@@ -36,14 +35,14 @@ function apportionCounts(rows, samples) {
 }
 
 export async function clusterAbundance(rows, samples, {
-  minIdentity, alpha, signal, parallelLimit = 1, onProgress = () => {}, onWorkerFallback = () => {}, onMemoryPressure = () => {},
+  minIdentity, alpha, signal, parallelLimit = 1, recordDecisions = true, onProgress = () => {}, onWorkerFallback = () => {}, onMemoryPressure = () => {},
 }) {
   const summary = { applied: samples >= 2, inputRows: rows.length, clusters: rows.length, mergedRows: 0, exactTests: 0, simulatedTests: 0 };
   const limit = typeof Worker === 'function' && summary.applied ? Math.max(1, Math.min(parallelLimit, rows.length - 1)) : 1;
   const execution = { limit, peak: 0, effectiveLimit: limit, memoryRetries: 0, fallback: false };
   if (!summary.applied) return { rows, summary, execution };
   const testCounts = apportionCounts(rows, samples);
-  const testTotals = testCounts.map(sum);
+  const testTotals = recordDecisions ? testCounts.map(sum) : null;
   const sequences = rows.map(row => encodeSequence(row.seq, row.id));
   const totals = rows.map(row => sum(row.counts));
   let remaining = rows.map((_, i) => i).sort((a, b) => totals[b] - totals[a]);
@@ -76,8 +75,8 @@ export async function clusterAbundance(rows, samples, {
     }
   };
   const clustered = [], blocks = [];
-  let lines = [decisionColumns.join('\t') + '\n'];
-  const record = (representative, candidate, { matches, length, gaps }, test, decision) => {
+  let lines = recordDecisions ? [decisionColumns.join('\t') + '\n'] : null;
+  const record = recordDecisions ? (representative, candidate, { matches, length, gaps }, test, decision) => {
     lines.push([
       rows[representative].id, rows[candidate].id, totals[representative], totals[candidate],
       testTotals[representative], testTotals[candidate], matches, length, gaps, 100 * matches / length,
@@ -87,7 +86,7 @@ export async function clusterAbundance(rows, samples, {
       blocks.push(outputBlob([lines.join('')]));
       lines = [];
     }
-  };
+  } : null;
   const comparison = (representative, candidate) => ({
     representative: sequences[representative], candidate: sequences[candidate],
     countsA: testCounts[representative], countsB: testCounts[candidate], minIdentity, alpha,
@@ -117,7 +116,7 @@ export async function clusterAbundance(rows, samples, {
       const cached = lookahead?.representative === representative ? lookahead.entries : null;
       let nextLookahead = null;
       const length = sequences[representative].length;
-      record(representative, representative, { matches: length, length, gaps: 0 }, null, 'representative');
+      record?.(representative, representative, { matches: length, length, gaps: 0 }, null, 'representative');
       totalCandidates = remaining.length - 1;
       preparedCandidates = decidedCandidates = 0;
       if (totalCandidates) reportProgress();
@@ -209,7 +208,7 @@ export async function clusterAbundance(rows, samples, {
           signal?.throwIfAborted();
           throw Error(`${row.id} / ${rows[candidate].id}: ${error.message}`, { cause: error });
         }
-        record(representative, candidate, alignment, test, decision);
+        record?.(representative, candidate, alignment, test, decision);
         if (decision === 'merge') {
           for (let sample = 0; sample < samples; sample++) counts[sample] += rows[candidate].counts[sample];
           absorbed.add(candidate);
@@ -235,7 +234,7 @@ export async function clusterAbundance(rows, samples, {
     execution.effectiveLimit = budget.limit;
     execution.memoryRetries = budget.memoryRetries;
     if (pool) execution.peak = pool.peak;
-    return { rows: clustered, summary, decisions: outputBlob([...blocks, lines.join('')]), execution };
+    return { rows: clustered, summary, decisions: recordDecisions ? outputBlob([...blocks, lines.join('')]) : undefined, execution };
   } finally {
     preparation.abort();
     await Promise.allSettled(preparing);

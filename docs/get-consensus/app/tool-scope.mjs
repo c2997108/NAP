@@ -3,7 +3,7 @@ import { isMemoryAllocationError } from './memory.mjs';
 import { outputBlob } from '../../shared/output-blob.mjs';
 
 export function toolScope(tools, { label = '', signal, options, onProgress = () => {}, onCommand = () => {} }) {
-  const files = new Map(), logs = [], warnings = [];
+  const files = new Map(), warnings = [];
   let isolatedMafft = false;
   const save = (name, data) => files.set(name, outputBlob([data]));
   const emit = message => { signal?.throwIfAborted(); onProgress({ message: label ? `[${label}] ${message}` : message }); };
@@ -11,12 +11,11 @@ export function toolScope(tools, { label = '', signal, options, onProgress = () 
   const run = async (tool, args, settings = {}) => {
     signal?.throwIfAborted(); onCommand(); emit(`${tool}: ${args.slice(0, 5).join(' ')}`);
     const result = await tools.run(tool, args, { ...settings, signal });
-    logs.push(`${label ? `[${label}] ` : ''}$ ${tool} ${args.join(' ')}\n${result.stderr}\n`);
     if (result.exitCode) throw Object.assign(new Error(`${label ? `${label}: ` : ''}${tool} が終了コード ${result.exitCode} で失敗しました。\n${result.stderr.slice(-4000)}`),
       isMemoryAllocationError(result.stderr) ? { code: 'WASM_MEMORY' } : {});
     return result;
   };
-  const align = async (records, onProgress = () => {}, { signal: alignmentSignal = signal, logs: alignmentLogs = logs, warnings: alignmentWarnings = warnings } = {}) => {
+  const align = async (records, onProgress = () => {}, { signal: alignmentSignal = signal, warnings: alignmentWarnings = warnings } = {}) => {
     alignmentSignal?.throwIfAborted(); onCommand(); emit(`MAFFT: ${records.length} 配列をアラインメント`);
     const input = fasta(records), settings = { args: [...(options.adjustDirection ? ['--adjustdirection'] : []), '--auto'], signal: alignmentSignal, onProgress: step => {
       if (typeof step.fraction === 'number') { onProgress(step); emit(`MAFFT ${step.command}: ${step.completedSteps} / ${step.totalSteps ?? '?'} 段階完了`); }
@@ -37,8 +36,7 @@ export function toolScope(tools, { label = '', signal, options, onProgress = () 
       isolatedMafft = true; onCommand(); result = await tools.align(input, { ...settings, isolatedStages: true });
       if (result.exitCode) throw new Error(`MAFFT に失敗しました。\n${result.stderr}`);
     }
-    alignmentLogs.push(`${label ? `[${label}] ` : ''}$ mafft --auto (${records.length} sequences)\n${result.stderr}\n`);
     return result.stdout;
   };
-  return { files, logs, warnings, save, emit, warn, run, align };
+  return { files, warnings, save, emit, warn, run, align };
 }

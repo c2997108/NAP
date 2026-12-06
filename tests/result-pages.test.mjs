@@ -45,7 +45,7 @@ test('merged split archives contain submitted definitions and standalone result 
 });
 
 test('saved consensus result page includes counts, run options, embedded alignments, and safely escaped sample metadata', () => {
-  const result = { manifest: { samples: [], warnings: [], options: { minReads: 3 }, consensuses: 1, representatives: 1, started: '', finished: '' }, samples: [], names: ['</script>'], rows: [{ id: 'representative', seq: 'ACGT', counts: [6], total: 6 }], entries: [{ id: 'representative', alignment: '>read </script>\nACGT\n' }], alignment: '>representative\nACGT\n', files: new Map() };
+  const result = { manifest: { samples: [], warnings: [], options: { minReads: 3 }, consensuses: 1, representatives: 1, started: '', finished: '' }, samples: [], names: ['</script>'], rows: [{ id: 'representative', seq: 'ACGT', counts: [6], total: 6 }], entries: [{ id: 'representative', alignment: '>read </script>\nACGT\n' }], alignment: '>representative\nACGT\n', files: new Map([['output-consensus.fasta', new Blob(['ACGT'])]]) };
   const html = consensusResultPage(result, '</script><iframe>');
   assert.ok(html.includes('id="counts"'));
   assert.ok(html.includes('クラスターの最小リード数'));
@@ -53,4 +53,5 @@ test('saved consensus result page includes counts, run options, embedded alignme
   assert.ok(html.includes('function alignmentViewer'));
   assert.ok(html.includes('\\u003c/script>'));
   assert.ok(html.includes('&lt;/script&gt;&lt;iframe&gt;'));
+  assert.doesNotMatch(html, /<h2>出力ファイル<\/h2>|href="\.\/output-consensus\.fasta"/);
 });

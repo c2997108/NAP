@@ -12,6 +12,7 @@ const expected=JSON.parse(await readFile(new URL('../public/examples/expected.js
 const server=createServer();await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const base=`http://127.0.0.1:${server.address().port}`;
 const channel=process.env.BROWSER_CHANNEL||'chrome';
+const isConsensusIntermediate=name=>/^work(?:-blast)?(?:\/|$)/.test(name)||name.endsWith('.blastn')||['all.cnt.seq.qual.decisions.tsv','pipeline.log'].includes(name);
 let browser;
 async function checkHandoffBesideZip(frame, zipSelector, handoffSelector) {
   const [zip, handoff] = await Promise.all([
@@ -68,7 +69,13 @@ async function checkSavedPage(name,html,archive,kind) {
       await checkAlignmentScroll(page);
     }
     const links=await page.locator('a[download]').evaluateAll(elements=>elements.map(element=>decodeURIComponent(element.getAttribute('href').replace(/^\.\//,''))));
-    assert.ok(links.every(link=>Object.hasOwn(archive,link)),`Every output link must resolve within its ZIP: ${links.filter(link=>!Object.hasOwn(archive,link))}`);
+    if(kind==='split') {
+      assert.ok(links.length>0);
+      assert.ok(links.every(link=>Object.hasOwn(archive,link)),`Every output link must resolve within its ZIP: ${links.filter(link=>!Object.hasOwn(archive,link))}`);
+    } else {
+      assert.equal(await page.getByRole('heading',{name:'出力ファイル',exact:true}).count(),0);
+      assert.deepEqual(links,[]);
+    }
     await page.screenshot({path:path.join(output,`saved-${name}.png`),fullPage:true});
     await page.setViewportSize({width:390,height:844});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Saved page fits mobile viewport');
@@ -342,14 +349,12 @@ try {
   const archiveEvent=page.waitForEvent('download');await consensus.locator('#zip').click();
   const archiveDownload=await archiveEvent;await archiveDownload.saveAs(path.join(output,'nap-consensus.zip'));
   const archive=unzipSync(await readFile(path.join(output,'nap-consensus.zip')));
-  assert.ok(!Object.keys(archive).some(name=>name.endsWith('.blastn')));
-  assert.deepEqual(Object.keys(archive).filter(name=>name.startsWith('work-blast/')).sort(),
-    ['work-blast/nap_demo_A.cnt','work-blast/nap_demo_B.cnt']);
+  assert.deepEqual(Object.keys(archive).filter(isConsensusIntermediate),[]);
   assert.equal(strFromU8(archive['all.cnt.seq.qual.clust.txt']),await readFile(txtPath,'utf8'));
-  assert.ok(archive['all.cnt.seq.qual.txt']);assert.ok(archive['all.cnt.seq.qual.decisions.tsv']);
+  assert.ok(archive['all.cnt.seq.qual.txt']);
   assert.ok(archive['output-consensus.fasta']);assert.ok(archive['all.cnt.seq.qual.clust.xlsx']);assert.ok(archive['output-consensus-viewer.html']);assert.ok(archive['get-consensus-results.html']);
   await checkSavedPage('get-consensus',strFromU8(archive['get-consensus-results.html']),archive,'consensus');
-  console.log('PASS saved consensus results HTML: offline counts, run options, sequence selection/zoom, alignments and valid local output links');
+  console.log('PASS consensus ZIP excludes intermediate outputs; saved HTML has offline counts, run options, and alignment controls');
   const manifest=JSON.parse(strFromU8(archive['run.json']));assert.equal(manifest.nap.selectedFiles.length,2);
   for(const [name,defaultPercent,,fraction] of consensusRates) {
     assert.equal(manifest.options[name],fraction);
@@ -467,7 +472,7 @@ try {
   const readMerged=()=>consensus.evaluate(async()=>{
     const {rows,files,manifest}=window.napConsensus.result;
     const handoff=window.napConsensus.exportTable().file;
-    return {rows,summary:manifest.abundanceClustering,execution:manifest.concurrency.abundance,raw:await files.get('all.cnt.seq.qual.txt').text(),decisions:await files.get('all.cnt.seq.qual.decisions.tsv').text(),handoff:await handoff.text(),name:handoff.name,excel:[...new Uint8Array(await files.get('all.cnt.seq.qual.clust.xlsx').arrayBuffer())]};
+    return {rows,summary:manifest.abundanceClustering,execution:manifest.concurrency.abundance,fileNames:[...files.keys()],raw:await files.get('all.cnt.seq.qual.txt').text(),handoff:await handoff.text(),name:handoff.name,excel:[...new Uint8Array(await files.get('all.cnt.seq.qual.clust.xlsx').arrayBuffer())]};
   });
   const merged=await readMerged();
   assert.deepEqual(merged.summary,{applied:true,inputRows:3,clusters:1,mergedRows:2,exactTests:2,simulatedTests:0});
@@ -475,7 +480,7 @@ try {
   assert.equal(merged.execution.peak,merged.execution.limit===2 ? 2 : 0);
   assert.deepEqual(merged.rows.map(row=>row.counts),[[14,21]]);
   assert.deepEqual(merged.raw.trimEnd().split('\n').slice(1).map(line=>line.split('\t').slice(-2)),[['6','9'],['4','6'],['4','6']]);
-  assert.match(merged.decisions,/\texact\tNA\t0\.01\tmerge\n/);
+  assert.deepEqual(merged.fileNames.filter(isConsensusIntermediate),[]);
   assert.equal(merged.name,'all.cnt.seq.qual.clust.txt');
   assert.match(merged.handoff,/\t14\t21\n$/);
   assert.match(strFromU8(unzipSync(Uint8Array.from(merged.excel))['xl/worksheets/sheet1.xml']),/<c r="D2"><v>14<\/v><\/c><c r="E2"><v>21<\/v><\/c>/);
@@ -489,9 +494,9 @@ try {
   const serial=await readMerged();
   assert.equal(serial.execution.limit,1);
   assert.deepEqual(serial.rows,merged.rows);
-  assert.equal(serial.decisions,merged.decisions);
+  assert.equal(serial.raw,merged.raw);
   assert.equal(serial.handoff,merged.handoff);
-  console.log('PASS abundance clustering gives identical rows, decision TSV and annotation handoff in serial and parallel runs');
+  console.log('PASS abundance clustering gives identical rows, counts TSV and annotation handoff in serial and parallel runs');
   assert.deepEqual(errors,[]);
   assert.deepEqual(httpErrors,[],'All application and WASM resources must load');
   assert.ok(requests.every(request=>(request.url.startsWith(base+'/') || request.url.startsWith('blob:')) && request.method==='GET'),'Input data never leaves the browser or uses upload requests');

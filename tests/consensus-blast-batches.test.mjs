@@ -5,10 +5,9 @@ import { ConsensusPipeline, validateOptions } from '../public/get-consensus/app/
 const options=validateOptions({batchSize:1});
 const input=new File([Array.from({length:5},(_,index)=>`@r${index}\nACGT\n+\nIIII\n`).join('')],'sample.fq');
 const job=file=>({file,name:'sample',sample:{reads:5,assigned:0},dbFiles:{}});
-const output=async ({local})=>Promise.all([...local.files].map(async ([name,file])=>[name,await file.text()]));
 const mockHit=(query,ref)=>`${query}\t${ref}\t4\t4\t100\t4\t0\t0\t1\t4\t1\t4\t0\t250\t0\t${ref}\n`;
 
-test('BLAST refills free slots and applies fractional counts in input order without saving raw hits',{timeout:5000},async()=>{
+test('BLAST refills free slots and applies fractional counts in input order without retaining intermediate output',{timeout:5000},async()=>{
   const client=({before=()=>{},after=()=>{}}={})=>({async run(tool,args,{files}) {
     assert.equal(tool,'blastn');
     const id=/^>(\S+)/.exec(files['query.fa'])[1];
@@ -37,9 +36,10 @@ test('BLAST refills free slots and applies fractional counts in input order with
   assert.equal(parallel.sample.assigned,4);
   assert.equal(serial.counts.get('a'),1.9999999999999998);
   assert.deepEqual([...parallel.counts],[...serial.counts]);
-  assert.deepEqual(parallel.local.logs,serial.local.logs);
-  assert.deepEqual(await output(serial),[['work-blast/sample.cnt','id\tsample\na\t1.9999999999999998\nb\t1\nc\t1\n']]);
-  assert.deepEqual(await output(parallel),await output(serial));
+  for(const result of [serial,parallel]) {
+    assert.equal(result.local.files.size,0);
+    assert.equal(result.local.logs,undefined);
+  }
 });
 
 test('cancelling parallel BLAST drains its native calls before rejecting',{timeout:5000},async()=>{

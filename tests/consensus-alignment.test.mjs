@@ -90,9 +90,11 @@ test('parallel MAFFT records are committed in FASTQ cluster order', async () => 
   assert.deepEqual(parallel.entries, serial.entries);
   assert.deepEqual(parallel.sample, serial.sample);
   assert.equal(parallel.ties, serial.ties);
-  assert.deepEqual(parallel.local.logs, serial.local.logs);
   const outputText = async result => Promise.all([...result.local.files].map(async ([name, blob]) => [name, await blob.text()]));
   assert.deepEqual(await outputText(parallel), await outputText(serial));
+  assert.ok(serial.local.files.size > 0);
+  assert.ok([...serial.local.files.keys()].every(name => name.startsWith('output-consensus-')));
+  assert.equal(serial.local.logs, undefined);
   assert.ok(progress.every(({ fraction }, index) => !index || fraction >= progress[index - 1].fraction));
   assert.deepEqual(progress.flatMap(({ extra }) => extra.completedClusters ?? []), [1, 2, 3, 4]);
   assert.equal(progress.at(-1).fraction, 1);
