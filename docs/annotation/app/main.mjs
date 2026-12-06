@@ -15,7 +15,7 @@ function controls() {
   $('start').disabled = busy || !tableFile || !crossOriginIsolated;
   $('cancel').disabled = !busy;
   for (const input of document.querySelectorAll('#options input,#options textarea,#options select,#reference-mode,input[type=file],#demo')) input.disabled = busy;
-  $('input-summary').textContent = tableFile ? `${tableFile.name} · ${(tableFile.size / 1024).toFixed(1)} KB${provenance ? ' · get-consensusから受け取り' : ''}` : 'id・seq・qual・サンプル別カウントのタブ区切り表を指定してください。';
+  $('input-summary').textContent = tableFile ? `${tableFile.name} · ${(tableFile.size / 1024).toFixed(1)} KB${provenance ? ' · get-consensusから受け取り' : ''}` : 'id・seq・qual・サンプル別カウントを含むExcel（.xlsx）またはタブ区切り表（.txt、.tsv）を指定してください。';
   notify();
 }
 function memorySettings() {

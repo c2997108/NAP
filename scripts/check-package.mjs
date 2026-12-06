@@ -76,6 +76,8 @@ const vendorSplit=await readFile(path.join(root,'public/split-reads/vendor/fflat
 const vendorConsensus=await readFile(path.join(root,'public/get-consensus/vendor/fflate.mjs'));
 assert.equal(digest(vendorSplit),digest(vendorConsensus),'Both stages use the same fflate');
 for(const prefix of ['split-reads','get-consensus'])requireFile('public/'+prefix+'/vendor/fflate-LICENSE.txt');
+const xlsxVendor=await readJson('public/annotation/vendor/manifest.json');
+for(const [name,expected] of Object.entries(xlsxVendor.files))await check(path.join(root,'public/annotation/vendor',name),expected);
 const upstream=await readJson('upstream/provenance.json');
 for(const [name,expected] of Object.entries(upstream.files))await check(path.join(root,'upstream',name),expected);
 const annotationUpstream=await readJson('upstream/annotation-provenance.json');

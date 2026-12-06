@@ -1,5 +1,6 @@
 import { ConsensusTools } from '../../get-consensus/tool-client.mjs';
-import { defaults, validateOptions, parseTable, parseBlast, HitPool, filterHits, annotate, taxTable, UPSTREAM_COMMIT, MAX_TARGETS } from './core.mjs';
+import { defaults, validateOptions, parseBlast, HitPool, filterHits, annotate, taxTable, UPSTREAM_COMMIT, MAX_TARGETS } from './core.mjs';
+import { readAnnotationTable } from './input-table.mjs';
 import { inspectFasta, fastaShards, readTaxonomy, validateManifest, referenceBytes, referenceFile, referenceWorkingBytes } from './reference.mjs';
 import { annotationWorkbook } from './workbook.mjs';
 import { annotationResultPage } from './result-page.mjs';
@@ -22,8 +23,9 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
     return result.files;
   }
   progress(0, '入力を読み込み', input.tableFile.name);
-  const sourceText = await input.tableFile.text(), table = parseTable(sourceText), pool = new HitPool();
-  const initialPlan = parallelPlan(o, { inputBytes: input.tableFile.size, retainedBytes: input.retainedBytes, groups: table.rows.length }, environment);
+  const { sourceText, table, sheetName } = await readAnnotationTable(input.tableFile), pool = new HitPool();
+  const inputBytes = Math.max(input.tableFile.size, sourceText.length);
+  const initialPlan = parallelPlan(o, { inputBytes, retainedBytes: input.retainedBytes, groups: table.rows.length }, environment);
   const initialWidth = initialPlan.limit, requested = initialPlan.requested;
   const batches = queryGroups(table.rows, o.batchSize, initialWidth), totalQueryBases = batches.reduce((sum, batch) => sum + batch.bases, 0);
   const maxQueryBases = batches.reduce((max, batch) => Math.max(max, batch.bases), 0);
@@ -52,7 +54,7 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
   }
   const searchFraction = () => .02 + .91 * completedBases / (info.volumes * totalQueryBases);
   const searchPlan = db => parallelPlan(o, {
-    referenceBytes: Object.values(db).reduce((sum, bytes) => sum + bytes.byteLength, 0), inputBytes: input.tableFile.size,
+    referenceBytes: Object.values(db).reduce((sum, bytes) => sum + bytes.byteLength, 0), inputBytes,
     retainedBytes: input.retainedBytes, maxQueryBases, groups: batches.length,
   }, environment);
   let shardIndex = 0, prefetchedVolumes = 0, lookahead, allowLookahead = true;
@@ -180,7 +182,8 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
     annotation.groups = { lca: groupOf(annotation.lca), topTaxpath: groupOf(annotation.topTaxpath) };
   }
   const renderedHits = rows => rows.map(hit => { const fields = [...hit.fields]; fields[0] = table.rows[Number(hit.query.slice(1))].id; return fields.join('\t'); }).join('\n') + (rows.length ? '\n' : '');
-  const manifestOut = { application: 'NAP', stage: 'annotation~rRNA-for-metabarcoding', upstreamCommit: UPSTREAM_COMMIT, blastVersion: '2.16.0+', options: o, input: { name: input.tableFile.name, size: input.tableFile.size }, reference: info,
+  const manifestOut = { application: 'NAP', stage: 'annotation~rRNA-for-metabarcoding', upstreamCommit: UPSTREAM_COMMIT, blastVersion: '2.16.0+', options: o,
+    input: { name: input.tableFile.name, size: input.tableFile.size, ...(sheetName === undefined ? {} : { sheet: sheetName }) }, reference: info,
     execution: { referenceVolumes: shardIndex, prefetchedVolumes, blastBatches: completed, referenceDbsize: info.totalBases, maxTargetSequences: MAX_TARGETS, task: 'megablast', threadsPerWorker: 1, queryGroups: batches.length, concurrency },
     summary: { representatives: result.rows.length, annotated: result.rows.filter(row => row.annotation.lca).length, internalControls: result.rows.filter(row => row.annotation.lca === 'internal_control').length, groups: result.species.length, samples: result.names.length }, warnings,
     elapsedMs: performance.now() - started, ...(japaneseNames ? { japaneseNames } : {}), ...(input.provenance ? { nap: input.provenance } : {}) };

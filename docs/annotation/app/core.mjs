@@ -24,15 +24,21 @@ export function validateOptions(options = {}) {
 }
 export function parseTable(text) {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/), header = lines.shift().split('\t');
-  if (header.length < 4 || header.slice(0, 3).join('\t') !== 'id\tseq\tqual') throw Error('入力は id・seq・qual・サンプル別カウントのタブ区切り表です。');
+  function* fields() {
+    for (const [index, line] of lines.entries()) if (line) yield [index + 2, line.split('\t')];
+  }
+  return parseTableRows(header, fields());
+}
+
+export function parseTableRows(header, records) {
+  if (header.length < 4 || header.slice(0, 3).join('\t') !== 'id\tseq\tqual') throw Error('入力には id・seq・qual・サンプル別カウントの列が必要です。');
   const names = header.slice(3), seen = new Set();
   if (names.some(name => !name) || new Set(names).size !== names.length) throw Error('サンプル列名が空欄または重複しています。');
   const rows = [];
-  for (const [index, line] of lines.entries()) {
-    if (!line) continue;
-    const fields = line.split('\t'), [id, seq, qual] = fields;
-    if (fields.length !== header.length) throw Error(`${index + 2}行目: 列数が一致しません。`);
-    if (!id || /\s/.test(id) || seen.has(id)) throw Error(`${index + 2}行目: 配列IDが空欄・重複、または空白を含んでいます。`);
+  for (const [lineNumber, fields] of records) {
+    const [id, seq, qual] = fields;
+    if (fields.length !== header.length) throw Error(`${lineNumber}行目: 列数が一致しません。`);
+    if (!id || /\s/.test(id) || seen.has(id)) throw Error(`${lineNumber}行目: 配列IDが空欄・重複、または空白を含んでいます。`);
     if (!/^[ACGTRYSWKMBDHVNU]+$/i.test(seq)) throw Error(`${id}: 塩基配列が不正です。`);
     if (qual.length !== seq.length || /[^!-~]/.test(qual)) throw Error(`${id}: 配列と品質の長さ・形式が一致しません。`);
     const counts = fields.slice(3).map(value => value.trim() ? Number(value) : NaN);

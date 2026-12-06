@@ -92,6 +92,8 @@ try {
   await consensus.evaluate(samples=>window.napConsensus.setFiles(samples.map((sample,index)=>new File([Array.from({length:6},(_,read)=>`@test_${index}_${read}\n${sample.sequence}\n+\n${'I'.repeat(sample.sequence.length)}\n`).join('')],`sample_${index}.fq`))),demo.samples);
   await consensus.locator('#start').click();await consensus.waitForFunction(()=>!window.napConsensus.busy && window.napConsensus.result);
   const original=await consensus.evaluate(()=>window.napConsensus.result.files.get('all.cnt.seq.qual.clust.txt').text());
+  const consensusWorkbookName='all.cnt.seq.qual.clust.xlsx';
+  const consensusWorkbook=await consensus.evaluate(async name=>[...new Uint8Array(await window.napConsensus.result.files.get(name).arrayBuffer())],consensusWorkbookName);
   assert.equal(await consensus.locator('#open-annotation').isDisabled(),false);
   await consensus.locator('#open-annotation').click();
   assert.equal(await page.getByRole('tab',{name:/rRNA annotation/}).getAttribute('aria-selected'),'true');
@@ -157,6 +159,13 @@ try {
   assert.equal(await annotation.evaluate(()=>window.napAnnotation.result.manifest.execution.concurrency.finalLimit),1);
   injectedClient=undefined;
   console.log('PASS concurrent native BLAST with shared immutable DB, sequential result equality and memory-failure reduction/retry');
+  assert.match(await annotation.locator('#table-file').getAttribute('accept'),/\.xlsx/i);
+  await annotation.locator('#table-file').setInputFiles({name:consensusWorkbookName,mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(consensusWorkbook)});
+  await annotation.locator('#start').click();await finished();
+  assert.deepEqual(await comparable(),parallelFiles,'Uploaded get-consensus Excel workbook produces identical outputs to the TXT handoff');
+  const workbookInput=await annotation.evaluate(()=>window.napAnnotation.result.manifest.input.name);
+  assert.equal(workbookInput,consensusWorkbookName);
+  console.log('PASS uploaded get-consensus XLSX matches TXT handoff classifications, counts and BLAST outputs');
   const event=page.waitForEvent('download');await annotation.locator('#zip').click();await (await event).saveAs(path.join(out,'annotation-results.zip'));
   const archive=unzipSync(await readFile(path.join(out,'annotation-results.zip')));
   assert.equal(strFromU8(archive['all.cnt.seq.qual.txt']),original);

@@ -1,6 +1,9 @@
 import { makeZip } from './zip.mjs';
 import { CLUSTERED_COUNT_TABLE } from './abundance-clustering.mjs';
-const xml=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c])).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'');
+const xml=s=>String(s)
+  // Excel interprets _xNNNN_ as an escaped character in cell text.
+  .replace(/_(?=x[\da-f]{4}_)/gi,'_x005F_')
+  .replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c])).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'');
 function column(i) {let s='';for(i++;i;i=Math.floor((i-1)/26)) s=String.fromCharCode(65+(i-1)%26)+s;return s;}
 export async function workbook(result) {
   const table=[['id','seq','qual',...result.names],...result.rows.map(r=>[r.id,r.seq,r.qual,...r.counts])];

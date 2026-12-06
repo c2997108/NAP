@@ -1,16 +1,57 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defaults, validateOptions, parseTable, parseBlast, HitPool, filterHits, lowestCommonAncestor, annotate, taxTable } from '../public/annotation/app/core.mjs';
+import { readAnnotationTable } from '../public/annotation/app/input-table.mjs';
 import { inspectFasta, fastaShards, readTaxonomy } from '../public/annotation/app/reference.mjs';
 import { annotationResultPage } from '../public/annotation/app/result-page.mjs';
+import { workbook } from '../public/get-consensus/app/workbook.mjs';
+import { strToU8, zipSync } from '../public/get-consensus/vendor/fflate.mjs';
 const blob = text => new Blob([text]);
 const row = (id, counts) => ({ id,seq:'ACGT'.repeat(50),qual:'I'.repeat(200),counts,total:counts.reduce((a,b)=>a+b,0) });
 const hit = (query, subject, bit=400, identity=100, length=200, start=1, end=200) => parseBlast(`${query}\t${subject}\t${identity}\t${length}\t0\t0\t${start}\t${end}\t1\t${length}\t1e-90\t${bit}\n`)[0];
+
+function workbookFile({ sequence = 'ACGT', includeCount = true } = {}) {
+  const spreadsheet = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const packageNamespace = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const parts = {
+    '[Content_Types].xml': `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/notes.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/counts.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>`,
+    '_rels/.rels': `<Relationships xmlns="${packageNamespace}"><Relationship Id="rId1" Type="${relationships}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/workbook.xml': `<workbook xmlns="${spreadsheet}" xmlns:r="${relationships}"><sheets><sheet name="説明" sheetId="1" r:id="rId1"/><sheet name="集計" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${packageNamespace}"><Relationship Id="rId1" Type="${relationships}/worksheet" Target="worksheets/notes.xml"/><Relationship Id="rId2" Type="${relationships}/worksheet" Target="worksheets/counts.xml"/><Relationship Id="rId3" Type="${relationships}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
+    'xl/worksheets/notes.xml': `<worksheet xmlns="${spreadsheet}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>説明</t></is></c></row></sheetData></worksheet>`,
+    'xl/worksheets/counts.xml': `<worksheet xmlns="${spreadsheet}"><sheetData>` +
+      `<row r="1">${Array.from('ABCDE',(column,index)=>`<c r="${column}1" t="s"><v>${index}</v></c>`).join('')}</row>` +
+      `<row r="2"><c r="A2" t="s"><v>5</v></c><c r="B2" t="s"><v>6</v></c><c r="C2" t="s"><v>7</v></c>${includeCount ? '<c r="D2"><v>0.75</v></c>' : ''}<c r="E2"><f>1.25*2</f><v>2.5</v></c></row></sheetData></worksheet>`,
+    'xl/sharedStrings.xml': `<sst xmlns="${spreadsheet}" count="8" uniqueCount="8"><si><t>id</t></si><si><t>seq</t></si><si><t>qual</t></si><si><r><t>試料</t></r><r><t>&amp;甲</t></r></si><si><t>B</t></si><si><t>0001</t></si><si><t>${sequence}</t></si><si><t>I&amp;!&lt;</t></si></sst>`,
+  };
+  return new File([zipSync(Object.fromEntries(Object.entries(parts).map(([name,xml])=>[name,strToU8(xml)])))],'集計.XLSX');
+}
+
 test('annotation reads exact consensus table schema and preserves fractional sample counts and sequences', () => {
   const text = 'id\tseq\tqual\tA\tB\nq\tACGT\tI!I!\t0.5\t2\n';
   const table = parseTable(text);
   assert.deepEqual(table.names,['A','B']);assert.deepEqual(table.rows[0].counts,[.5,2]);assert.equal(table.rows[0].qual,'I!I!');
   for (const bad of [text.replace('id\tseq','name\tseq'),text.replace('0.5',''),text.replace('0.5','-1'),text.replace('I!I!','II'),text.replace('A\tB','A\tA'),text+text.split('\n')[1]+'\n']) assert.throws(()=>parseTable(bad));
+});
+test('annotation workbook uses the matching sheet, shared strings and cached fractional counts', async () => {
+  const sourceText = 'id\tseq\tqual\t試料&甲\tB\n0001\tACGT\tI&!<\t0.75\t2.5\n';
+  assert.deepEqual(await readAnnotationTable(workbookFile()),{sourceText,table:parseTable(sourceText),sheetName:'集計'});
+  const originalText = sourceText.replaceAll('\n','\r\n');
+  assert.deepEqual(await readAnnotationTable(new File([originalText],'counts.txt')),{sourceText:originalText,table:parseTable(sourceText)});
+});
+test('annotation rejects missing workbook counts, unreadable files and the truncated-sequence placeholder', async () => {
+  await assert.rejects(readAnnotationTable(workbookFile({includeCount:false})),/カウント/);
+  await assert.rejects(readAnnotationTable(new File(['broken'],'counts.xlsx')),/XLSX/i);
+  await assert.rejects(readAnnotationTable(workbookFile({sequence:'[全文は all.cnt.seq.qual.clust.txt を参照]'})),/TXT/i);
+});
+test('get-consensus workbooks preserve literal XML escape patterns in sample names and IDs', async () => {
+  const names = ['sample_x0041_'];
+  const rows = [{id:'sample_x0041__cluster1',seq:'ACGT',qual:'ZZZZ',counts:[1.25]}];
+  const xlsx = await workbook({names,rows,manifest:{warnings:[]},files:new Map()});
+  const sourceText = 'id\tseq\tqual\tsample_x0041_\nsample_x0041__cluster1\tACGT\tZZZZ\t1.25\n';
+  assert.deepEqual(await readAnnotationTable(new File([xlsx],'all.cnt.seq.qual.clust.xlsx')),
+    {sourceText,table:parseTable(sourceText),sheetName:'Consensus counts'});
 });
 test('default annotation filters use first qualifying hit and query-coordinate span, before top-score LCA selection', () => {
   const rows=[row('a',[1]),row('b',[1])], options=validateOptions();

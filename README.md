@@ -44,7 +44,9 @@ PCの空きRAM・ブラウザー全体の使用量・追加で確保できる正
 
 ## rRNA annotation
 
-PortablePipelineの [annotation~rRNA-for-metabarcoding](https://github.com/c2997108/OpenPortablePipeline/blob/5c98917ecd94f807670e0537c8a63c5a0a048924/PortablePipeline/scripts/annotation~rRNA-for-metabarcoding) と、その呼び出し先のmetagenomeスクリプトを移植しています。get-consensusの入力配列・品質・カウントを保持し、`lca`、`top.taxpath`、`align.len`、`identity` を追加します。保存済みの `all.cnt.seq.qual.clust.txt` と `all.cnt.seq.qual.txt` を直接読み込むこともできます。
+PortablePipelineの [annotation~rRNA-for-metabarcoding](https://github.com/c2997108/OpenPortablePipeline/blob/5c98917ecd94f807670e0537c8a63c5a0a048924/PortablePipeline/scripts/annotation~rRNA-for-metabarcoding) と、その呼び出し先のmetagenomeスクリプトを移植しています。get-consensusの入力配列・品質・カウントを保持し、`lca`、`top.taxpath`、`align.len`、`identity` を追加します。保存済みの `all.cnt.seq.qual.clust.xlsx`、`all.cnt.seq.qual.clust.txt`、`all.cnt.seq.qual.txt` を直接読み込めます。
+
+Excelでは、1行目が `id`、`seq`、`qual`、サンプル別カウントの順になっている最初のシートをブラウザー内で読み込みます。結果ZIPには読み取った入力表を `all.cnt.seq.qual.txt` として保存します。Excelのセル長上限で配列や品質が省略されている場合は、元のTXTを指定してください。
 
 既定のBLAST条件はmegablast、フィルターはbitscore 100以上・一致率90%以上・クエリー座標のアラインメント長100 bp以上・被覆率0%以上です。最初に条件を満たしたヒットのスコアに対する比率（既定値1）でLCA対象を選びます。内部コントロールは元スクリプトの配列を使用し、一致率80%以上・アラインメント長60 bp以上なら `internal_control` に上書きします。内部コントロール欄を空にするとこの検索を省略します。
 

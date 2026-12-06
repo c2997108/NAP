@@ -13,6 +13,7 @@ NAP combines the existing webBLASTN split-barcode browser port and get-consensus
 | samtools / HTSlib | 1.17 | MIT/BSD and embedded-library notices retained in complete notices and corresponding source |
 | VarScan JavaScript port | 2.4.6 | [Original license](licenses/VARSCAN-LICENSE.txt), original source JAR in corresponding-source archive |
 | fflate | 0.8.2 | MIT, [split copy](public/split-reads/vendor/fflate-LICENSE.txt), [consensus copy](public/get-consensus/vendor/fflate-LICENSE.txt) |
+| SheetJS Community Edition | 0.20.3 | [Apache-2.0 license](public/annotation/vendor/xlsx-LICENSE.txt), [release source and checksums](public/annotation/vendor/manifest.json) |
 | coi-serviceworker | 0.1.7, commit `7b1d2a092d0d2dd2b7270b6f12f13605de26f214` | MIT, copyright 2021 Guido Zuidhof; [license](public/coi-serviceworker-LICENSE.txt), [source and SHA-256 provenance](public/coi-serviceworker.manifest.json), [upstream](https://github.com/gzuidhof/coi-serviceworker) |
 | Emscripten and embedded runtime libraries | 3.1.64 | Emscripten, musl, libc++, libc++abi, compiler-rt and other retained notices in both tool notice files |
 | SQLite | 3.46.0 | Public-domain notice in BLAST notice file; downloaded source retained in corresponding-source archive |
