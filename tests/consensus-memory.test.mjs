@@ -66,7 +66,10 @@ test('memory failure lowers concurrency, drains peers, retries one job, and pres
 
 test('a persistent single-job allocation failure stops with actionable guidance and bounded retries', async () => {
   let calls = 0;
-  await assert.rejects(mapParallel([1], 16, async () => { calls++; throw Error('WebAssembly.Memory(): could not allocate memory'); }, { budget: { limit: 16 }, retryDelay: 0 }), /入力を分けて|2 GiB/);
+  await assert.rejects(mapParallel([1], 16, async () => { calls++; throw Error('WebAssembly.Memory(): could not allocate memory'); }, { budget: { limit: 16 }, retryDelay: 0 }), {
+    name: 'MemoryAllocationError',
+    message: '解析に必要なメモリーを確保できませんでした。他のタブを閉じ、ブラウザーを再起動してから、NAPだけを開いて再解析してください。同じエラーが出る場合は、同時に処理するサンプル数を減らしてください。',
+  });
   assert.equal(calls, 2);
 });
 
@@ -79,7 +82,7 @@ test('a job that failed in parallel still gets one retry after failing at a sing
       return item;
     }, { budget, retryDelay: 0, onMemoryPressure: state => pressure.push(state.limit) });
     if (recover) assert.deepEqual(await running, [0, 1, 2, 3]);
-    else await assert.rejects(running, /解析用メモリー/);
+    else await assert.rejects(running, { name: 'MemoryAllocationError' });
     assert.deepEqual(pressure, [2, 1, 1]);
     assert.equal(calls.get(0), 4);
     assert.equal(budget.memoryRetries, 3);

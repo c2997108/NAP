@@ -3,7 +3,7 @@ export function isMemoryAllocationError(error) {
 }
 
 export function memoryError(error) {
-  const failure = new Error('解析用メモリーを確保できませんでした。同時に処理するサンプル数を減らすか、入力を分けて実行してください。単一WASMの上限は2 GiBです。');
+  const failure = new Error('解析に必要なメモリーを確保できませんでした。他のタブを閉じ、ブラウザーを再起動してから、NAPだけを開いて再解析してください。同じエラーが出る場合は、同時に処理するサンプル数を減らしてください。');
   failure.name = 'MemoryAllocationError'; failure.code = 'WASM_MEMORY'; failure.cause = error;
   return failure;
 }
