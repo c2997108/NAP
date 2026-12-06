@@ -157,9 +157,10 @@ $('#start').onclick=()=>{
     worker.onmessage=({data})=>{
       if(token!==generation)return;
       if(data.progress) {
-        const p=data.progress,active=p.parallel?.activeSamples,alignments=p.parallel?.activeAlignments;
+        const p=data.progress,active=p.parallel?.activeSamples,alignments=p.parallel?.activeAlignments,blast=p.parallel?.activeBlastBatches;
         updateProgress(p);
-        status(p.message+(active?.length?` · ${active.length} サンプル実行中（${active.join(', ')}）`:'')+(alignments?` · MAFFT ${alignments} クラスター実行中`:''));
+        const toolActivity=alignments ? ` · MAFFT ${alignments} クラスター実行中` : blast ? ` · BLAST ${blast}/${p.parallel.blastBatchLimit} バッチ実行中` : '';
+        status(p.message+(active?.length?` · ${active.length} サンプル実行中（${active.join(', ')}）`:'')+toolActivity);
         if(!p.transient) {history.push(p.message);if(history.length>80)history.shift();$('#log').textContent=history.join('\n');$('#log').scrollTop=$('#log').scrollHeight;}
       }
       else if(data.error) fail(Object.assign(new Error(data.error.message),{name:data.error.name,details:data.error.details || data.error.stack}));

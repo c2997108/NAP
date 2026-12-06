@@ -303,7 +303,16 @@ try {
   const consensusProgress=await consensus.evaluate(()=>{window.consensusProgressObserver.disconnect();return window.consensusProgressHistory;});
   assert.equal(consensusProgress[0].fraction,0,'Starting consensus jobs does not advance the bar');
   assert.ok(consensusProgress.some(message=>message.files.some(file=>/MAFFT .* [1-3]\/4/.test(file.detail) && file.fraction>0 && file.fraction<1)),'Native MAFFT stages advance running samples');
-  for(const count of [2,4]) assert.ok(consensusProgress.some(message=>message.files.some(file=>file.detail.includes(`${count}/6 reads 処理済み`))),'Completed BLAST batches report processed reads');
+  // Closely spaced completed batches can share one UI update.
+  for(const {name} of consensusProgress.at(-1).files) {
+    const readProgress=consensusProgress.flatMap(message=>{
+      const detail=message.files.find(file=>file.name===name)?.detail;
+      const count=/\b(\d+)\/6 reads 処理済み/.exec(detail||'');
+      return count ? [Number(count[1])] : [];
+    });
+    assert.equal(readProgress.at(-1),6,'The browser displays the completed read count for each sample');
+    assert.ok(readProgress.every((count,index)=>[2,4,6].includes(count)&&(!index||count>=readProgress[index-1])));
+  }
   assert.ok(consensusProgress.every((message,index)=>!index || message.fraction>=consensusProgress[index-1].fraction),'Consensus progress is monotonic');
   assert.ok(consensusProgress.filter(message=>message.busy).every(message=>message.fraction<1),'Consensus reaches 100% after Excel and result rendering');
   assert.equal(await consensus.locator('#consensus-progress').evaluate(element=>element.value),1);

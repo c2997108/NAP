@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { ConsensusPipeline, validateOptions } from '../public/get-consensus/app/pipeline.mjs';
 import { parseFasta } from '../public/get-consensus/app/sequence.mjs';
 import { toolScope } from '../public/get-consensus/app/tool-scope.mjs';
-import { AlignmentSlots } from '../public/get-consensus/app/alignment-slots.mjs';
+import { SampleSlots } from '../public/get-consensus/app/sample-slots.mjs';
 
 const seq = 'ACGT'.repeat(10);
 const groups = Array.from({ length: 4 }, (_, group) => Array.from({ length: 3 }, (_, index) => `group${group}_read${index}`));
@@ -44,7 +44,7 @@ function makeTools({ fail = false } = {}) {
 const runAlignment = (work, signal) => work(signal);
 
 test('MAFFT borrows idle slots, preserves each sample reservation and drains after a limit reduction', () => {
-  const slots = new AlignmentSlots(), a = slots.forSample(), b = slots.forSample(), started = [];
+  const slots = new SampleSlots(), a = slots.forSample(), b = slots.forSample(), started = [];
   const request = (owner, id) => owner.request(id, () => started.push(id));
   slots.setCapacity(3, 2);
   request(a, 'a1'); request(a, 'a2'); request(a, 'a3'); request(b, 'b1');
@@ -65,6 +65,18 @@ test('MAFFT borrows idle slots, preserves each sample reservation and drains aft
   a.release('a3');
   assert.equal(slots.active, 0);
   assert.ok(!started.includes('cancelled'));
+
+  const c = slots.forSample(), d = slots.forSample();
+  slots.setCapacity(2, 2);
+  request(c, 'c1'); request(d, 'd1');
+  slots.setCapacity(1, 2);
+  request(c, 'c2');
+  c.release('c1');
+  assert.equal(slots.active, 1, 'A reserved lane must wait while the reduced global limit is full');
+  assert.equal(started.at(-1), 'd1');
+  d.close();
+  assert.equal(started.at(-1), 'c2');
+  c.close();
 });
 
 test('parallel MAFFT records are committed in FASTQ cluster order', async () => {

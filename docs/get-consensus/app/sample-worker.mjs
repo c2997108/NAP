@@ -1,43 +1,48 @@
 import { ConsensusPipeline } from './pipeline.mjs';
+import { ConsensusTools } from '../tool-client.mjs';
 import { isMemoryAllocationError } from './memory.mjs';
 import { outputTransfers } from '../../shared/output-blob.mjs';
 
 const waiting = new Map();
-let alignmentId = 0;
-async function runAlignment(work, signal) {
+let requestId = 0;
+async function runWithSlot(work, signal) {
   signal?.throwIfAborted();
-  const id = ++alignmentId;
+  const id = ++requestId;
   let abort;
   try {
     await new Promise((resolve, reject) => {
       abort = () => reject(signal.reason);
       waiting.set(id, resolve);
       signal?.addEventListener('abort', abort, { once: true });
-      self.postMessage({ alignmentRequest: id });
+      self.postMessage({ slotRequest: id });
     });
     signal?.throwIfAborted();
     return await work(signal);
   } finally {
     signal?.removeEventListener('abort', abort);
     waiting.delete(id);
-    self.postMessage({ alignmentRelease: id });
+    self.postMessage({ slotRelease: id });
   }
 }
 
 self.onmessage = async ({ data }) => {
-  if (data.alignmentGranted !== undefined) {
-    waiting.get(data.alignmentGranted)?.();
+  if (data.slotGranted !== undefined) {
+    waiting.get(data.slotGranted)?.();
     return;
   }
   try {
-    const pipeline = new ConsensusPipeline();
+    const pipeline = new ConsensusPipeline({ tools: new ConsensusTools({ compiledModules: data.kind === 'blast' }) });
     const progress = value => self.postMessage({ progress: value });
+    const schedule = data.scheduledWork ? runWithSlot : undefined;
     const result = data.kind === 'analysis'
       ? await pipeline.analyseSample(data.job, data.options, undefined, progress, {
         alignmentConcurrency: data.alignmentConcurrency,
-        runAlignment: data.scheduledAlignment ? runAlignment : undefined,
+        runAlignment: schedule,
       })
-      : await pipeline.searchSample(data.job, data.options, undefined, progress);
+      : await pipeline.searchSample(data.job, data.options, undefined, progress, {
+        batchConcurrency: data.batchConcurrency,
+        runBatch: schedule,
+      });
     self.postMessage({ result }, outputTransfers(result.local.files));
   } catch (error) {
     self.postMessage({ error: { message: error.message, name: error.name, ...(isMemoryAllocationError(error) ? { code: 'WASM_MEMORY' } : {}) } });

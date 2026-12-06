@@ -1,9 +1,10 @@
-// Each unfinished sample can use its reserved slot. Only additional cluster
-// alignments compete for slots shared across samples.
-export class AlignmentSlots {
+// Each unfinished sample has a reserved slot. Additional jobs share spare
+// slots with the other samples, subject to the current machine-wide limit.
+export class SampleSlots {
   #waiting = new Set();
   #extra = 0;
   #extraLimit = 0;
+  #limit = 1;
   #active = 0;
 
   constructor(onActivity = () => {}) {
@@ -13,6 +14,7 @@ export class AlignmentSlots {
   get active() { return this.#active; }
 
   setCapacity(limit, reservedSamples) {
+    this.#limit = limit;
     this.#extraLimit = Math.max(0, limit - reservedSamples);
     this.#dispatch();
   }
@@ -52,6 +54,7 @@ export class AlignmentSlots {
 
   #dispatch() {
     for (const request of this.#waiting) {
+      if (this.#active >= this.#limit) break;
       if (this.#extra > this.#extraLimit || (request.sample.active && this.#extra === this.#extraLimit)) continue;
       this.#waiting.delete(request);
       this.#adjust(request.sample, 1);

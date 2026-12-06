@@ -6,16 +6,28 @@ import { createServer } from './serve.mjs';
 
 // Audit synchronous native calls inside nested workers. Only this test server
 // rewrites responses; the application and WASM binaries are used unchanged.
-// Counters 0–2 cover every native command and 4–6 cover MAFFT only.
+// Each triplet records active calls, peak overlap and calls started. Offsets
+// are 0 for all commands, 4 for MAFFT, 8 for consensus BLAST and 12 for the
+// long FASTQ in the BLAST fixture. Counter 3 is the split failure switch.
 const audit=`self.addEventListener('message',({data})=>{if(data.__cpuAudit)globalThis.__cpuAudit=new Int32Array(data.__cpuAudit);});
 if(globalThis.Worker){const NativeWorker=globalThis.Worker;globalThis.Worker=class extends NativeWorker{postMessage(data,...args){return super.postMessage({...data,__cpuAudit:globalThis.__cpuAudit?.buffer},...args);}};}
 function recordNativeStart(a,offset){const active=Atomics.add(a,offset,1)+1;let old=Atomics.load(a,offset+1);while(active>old){const seen=Atomics.compareExchange(a,offset+1,old,active);if(seen===old)break;old=seen;}Atomics.add(a,offset+2,1);}
-function auditedCall(module,args,tool){const a=globalThis.__cpuAudit;if(!a)return module.callMain(args);const mafft=tool?.startsWith('mafft-');recordNativeStart(a,0);if(mafft)recordNativeStart(a,4);try{return module.callMain(args);}finally{if(mafft)Atomics.sub(a,4,1);Atomics.sub(a,0,1);}}
+function auditedCall(module,args,tool,query){
+  const a=globalThis.__cpuAudit;if(!a)return module.callMain(args);
+  const offsets=[0];
+  if(tool?.startsWith('mafft-'))offsets.push(4);
+  if(tool==='blastn'){
+    offsets.push(8);
+    if(typeof query==='string'&&query.startsWith('>blast0_'))offsets.push(12);
+  }
+  for(const offset of offsets)recordNativeStart(a,offset);
+  try{return module.callMain(args);}finally{for(const offset of offsets)Atomics.sub(a,offset,1);}
+}
 `;
 const sources=new Map();
 for(const name of ['/split-reads/app/demultiplex-worker.mjs','/split-reads/app/demultiplex-file-worker.mjs','/split-reads/app/blast-worker.mjs','/get-consensus/app/pipeline-worker.mjs','/get-consensus/app/sample-worker.mjs','/get-consensus/tool-worker.mjs']) {
   const source=await readFile(new URL('../public'+name,import.meta.url),'utf8');
-  sources.set(name,audit+source.replace('module.callMain([...normalized])','auditedCall(module,[...normalized])').replace('instance.callMain(checkedArgs)','auditedCall(instance,checkedArgs,tool)'));
+  sources.set(name,audit+source.replace('module.callMain([...normalized])','auditedCall(module,[...normalized])').replace('instance.callMain(checkedArgs)','auditedCall(instance,checkedArgs,tool,files[\'query.fa\'])'));
 }
 let splitFailure=false;
 const server=createServer(),staticHandler=server.listeners('request')[0];server.removeListener('request',staticHandler);
@@ -32,7 +44,7 @@ try {
   browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true});
   const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(180000);
   await page.addInitScript(()=>{
-    window.__cpuAudit=new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT*7));const NativeWorker=window.Worker;
+    window.__cpuAudit=new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT*15));const NativeWorker=window.Worker;
     window.Worker=class extends NativeWorker{postMessage(data,...args){return super.postMessage({...data,__cpuAudit:window.__cpuAudit.buffer},...args);}};
   });
   await page.goto(base+'/split-reads/');await page.waitForFunction(()=>window.napSplit);
@@ -222,6 +234,86 @@ try {
   assert.equal(mafftCancelled.busy,false);assert.equal(mafftCancelled.hasResult,false);assert.equal(mafftCancelled.remainingWorkers,0);
   console.log('PASS cancelling an active clustered MAFFT run releases every worker');
 
+  const blastRun=(parallelSamples,fileCount=1,cancelDuringBlast=false)=>page.evaluate(async ({parallelSamples,fileCount,cancelDuringBlast})=>{
+    const { fileParallelPlan }=await import('../shared/parallel-settings.mjs');
+    const { getWorkerMemory }=await import('../shared/worker-host.mjs');
+    const batchSize=300, length=1200, bases='ACGT';
+    let seed=1093;
+    const files=Array.from({length:fileCount},(_,sample)=>{
+      const sequence=Array.from({length},()=>{
+        seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+        return bases[seed>>>30];
+      }).join('');
+      const suffix=`\n${sequence}\n+\n${'I'.repeat(length)}\n`;
+      const reads=Array.from({length:sample ? batchSize : 8*batchSize},(_,read)=>`@blast${sample}_${read}${suffix}`);
+      return new File(reads,`blast-${sample}.fq`);
+    });
+    const plan=fileParallelPlan({parallelMode:'manual',parallelCount:parallelSamples},files,{jobs:Infinity});
+    const started=performance.now();
+    const audit=window.__cpuAudit;audit.fill(0);
+    window.napConsensus.setFiles(files);
+    const mode=document.querySelector('[name=parallelMode]');mode.value='manual';mode.dispatchEvent(new Event('change'));
+    document.querySelector('[name=parallelSamples]').value=String(parallelSamples);
+    document.querySelector('[name=maxReads]').value='3';
+    document.querySelector('[name=batchSize]').value=String(batchSize);
+    document.querySelector('[name=haplotypes]').checked=false;
+    const label=document.getElementById('consensus-progress-value');
+    let blastStarted,blastFinished;
+    const observer=new MutationObserver(()=>{
+      if(label.textContent.endsWith('· BLAST集計')) blastStarted??=performance.now();
+      else if(blastStarted!==undefined) blastFinished??=performance.now();
+    });
+    if(!cancelDuringBlast) observer.observe(label,{childList:true});
+    document.getElementById('start').click();
+    if(cancelDuringBlast){
+      return new Promise((resolve,reject)=>{
+        const timer=setInterval(()=>{
+          if(!window.getConsensus.busy){
+            clearInterval(timer);reject(Error('The fixture finished before BLAST could be cancelled'));return;
+          }
+          if(Atomics.load(audit,8)<1 || Atomics.load(audit,9)<Math.min(2,plan.limit))return;
+          clearInterval(timer);document.getElementById('cancel').click();
+          resolve({busy:window.getConsensus.busy,hasResult:Boolean(window.getConsensus.result),remainingWorkers:getWorkerMemory().workers});
+        },10);
+      });
+    }
+    const result=await new Promise((resolve,reject)=>{
+      const timer=setInterval(()=>{
+        if(window.getConsensus.busy)return;
+        clearInterval(timer);observer.disconnect();
+        window.getConsensus.result?resolve(window.getConsensus.result):reject(Error(document.getElementById('status').textContent));
+      },50);
+    });
+    const elapsedMs=performance.now()-started;
+    const artifacts=await Promise.all([...result.files]
+      .filter(([name])=>/^(work-blast\/|all\.cnt.*\.txt$)/.test(name))
+      .map(async ([name,blob])=>[name,[...new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))].map(v=>v.toString(16).padStart(2,'0')).join('')]));
+    return {elapsedMs,blastElapsedMs:blastFinished-blastStarted,plan,samples:result.manifest.samples,concurrency:result.manifest.concurrency,artifacts,
+      blast:[...audit.slice(8,11)],longBlast:[...audit.slice(12,15)],remainingWorkers:getWorkerMemory().workers};
+  },{parallelSamples,fileCount,cancelDuringBlast});
+  const blastSerial=await blastRun(1),blastParallel=await blastRun(4),blastTail=await blastRun(2,2);
+  assert.deepEqual(blastSerial.samples.map(sample=>sample.assigned),[2400]);
+  assert.deepEqual(blastParallel.samples,blastSerial.samples);
+  assert.deepEqual(blastParallel.artifacts,blastSerial.artifacts,'BLAST parts and counts match serial in the original file order');
+  assert.equal(blastSerial.artifacts.filter(([name])=>name.endsWith('.blastn')).length,8);
+  assert.equal(blastSerial.blast[1],1);
+  assert.ok(blastParallel.longBlast[1]>=Math.min(2,blastParallel.concurrency.blastBatchLimit),'One FASTQ overlaps independent native BLAST batches');
+  assert.deepEqual(blastTail.samples.map(sample=>sample.assigned),[2400,300]);
+  assert.ok(blastTail.longBlast[1]>=Math.min(2,blastTail.concurrency.blastBatchLimit),'The long FASTQ uses freed slots when the short FASTQ completes');
+  for(const report of [blastSerial,blastParallel,blastTail]){
+    assert.equal(report.blast[2],report.samples.length===1 ? 8 : 9);
+    assert.ok(report.blastElapsedMs>0,'The displayed BLAST stage began and completed');
+    const {blastBatchLimit,blastBatchPeak}=report.concurrency;
+    assert.ok(blastBatchLimit>=1&&blastBatchLimit<=report.plan.limit,'The batch limit respects available CPU and RAM');
+    assert.ok(report.blast[1]<=blastBatchPeak&&blastBatchPeak<=blastBatchLimit,'Independent samples share the global native BLAST cap');
+    assert.equal(report.blast[0],0);
+    assert.equal(report.remainingWorkers,0);
+  }
+  console.log(`PASS BLAST overlaps ${blastParallel.longBlast[1]} native calls in one FASTQ (BLAST stage ${Math.round(blastSerial.blastElapsedMs)} ms serial, ${Math.round(blastParallel.blastElapsedMs)} ms parallel), identical saved parts and tail slot reuse`);
+  const blastCancelled=await blastRun(4,1,true);
+  assert.equal(blastCancelled.busy,false);assert.equal(blastCancelled.hasResult,false);assert.equal(blastCancelled.remainingWorkers,0);
+  console.log('PASS cancelling an active BLAST batch run releases every worker');
+
   const abundanceWorkers=[];
   const recordWorker=worker=>{if(worker.url().endsWith('/abundance-worker.mjs')) abundanceWorkers.push(worker);};
   page.on('worker',recordWorker);
@@ -292,5 +384,5 @@ try {
   assert.deepEqual(errors,[]);
   const abundanceTimings={serialMs:abundance.serial.elapsedMs,parallelMs:abundance.parallel.elapsedMs,peak:abundance.parallel.execution.peak,
     simulationSerialMs:abundance.simulationSerial.elapsedMs,simulationParallelMs:abundance.simulationParallel.elapsedMs,simulationPeak:abundance.simulationParallel.peakMonteCarlo};
-  await writeFile(new URL('cpu-parallel-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),device,browser:browser.version(),splitAuto,splitSerial,splitRetry,singleAuto,singleSerial,singleGzip,singleRetry,fewFiles,tailParallel,tailSerial,uiReport,consensusAuto,consensusSerial,mafftSerial,mafftParallel,mafftMultiple,mafftCancelled,abundanceTimings,errors},null,2)+'\n');
+  await writeFile(new URL('cpu-parallel-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),device,browser:browser.version(),splitAuto,splitSerial,splitRetry,singleAuto,singleSerial,singleGzip,singleRetry,fewFiles,tailParallel,tailSerial,uiReport,consensusAuto,consensusSerial,mafftSerial,mafftParallel,mafftMultiple,mafftCancelled,blastSerial,blastParallel,blastTail,blastCancelled,abundanceTimings,errors},null,2)+'\n');
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}
