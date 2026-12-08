@@ -157,8 +157,20 @@ def checklist_records(content):
 
 def fish_records(content):
     for record in checklist_records(content):
+        rank, scientific, japanese, lineage = record
+        if (rank, scientific, japanese) == ("species", "Labracoglossa argentiventris", "タカベ"):
+            accepted = "Labracoglossa argenteiventris"
+            # Catalogue of Life and BISMaL document the alternate spelling.
+            # NCBI/MitoFish and BISMaL place this species in Kyphosidae.
+            for path in (
+                lineage,
+                "k__Animalia;p__Chordata;o__Centrarchiformes;f__Kyphosidae;g__Labracoglossa",
+                "k__Animalia;p__Chordata;o__Perciformes;f__Kyphosidae;g__Labracoglossa",
+            ):
+                yield rank, accepted, japanese, path
+                yield rank, scientific, japanese, path, accepted
+            continue
         yield record
-        rank, scientific, japanese, _ = record
         if (rank, scientific) == ("species", "Tridentiger obscurus"):
             # Retain the JAF name for this species under the Gobiidae
             # classifications documented by OBIS and BISMaL.

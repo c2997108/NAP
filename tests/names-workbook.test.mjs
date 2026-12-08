@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { annotationWorkbook } from '../public/annotation/app/workbook.mjs';
+import { readClassificationXlsx } from '../public/annotation/names/classification-xlsx.mjs';
 import { namesWorkbook } from '../public/annotation/names/workbook.mjs';
 import { enrichTable } from '../public/annotation/names/table.mjs';
+import { utils, write } from '../public/annotation/vendor/xlsx.mjs';
 import { strFromU8, unzipSync } from '../public/get-consensus/vendor/fflate.mjs';
 
 async function packageFiles(blob) {
@@ -20,7 +23,7 @@ test('the enriched Excel table retains NAP column order, numeric measurements an
   const bytes = new Uint8Array(await input.arrayBuffer());
   // Split inside the BOM and repeatedly inside Japanese UTF-8 characters.
   const parts = Array.from({ length: Math.ceil(bytes.length / 5) }, (_, index) => bytes.subarray(index * 5, (index + 1) * 5));
-  const { blob, warnings } = await namesWorkbook({ napOutput: 'byte-parts', parts }, { napCountWidth: 9 });
+  const { blob, warnings } = await namesWorkbook({ napOutput: 'byte-parts', parts });
   assert.deepEqual(warnings, []);
   assert.equal(blob.type, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   const files = await packageFiles(blob);
@@ -53,6 +56,79 @@ test('NAP sample headings that resemble taxonomy columns stay numeric and separa
   assert.deepEqual(excelHeaders.slice(9, 12), ['lca.group.2', 'top.taxpath', 'top.taxpath.ja.name']);
   assert.deepEqual(excelHeaders.slice(-3), ['lca', 'taxonomy_path', 'lca.group']);
   assert.match(sheet, /<c r="T2"><v>20<\/v><\/c><c r="U2"><v>30<\/v><\/c><c r="V2"><v>40<\/v><\/c>/);
+
+  const annotation = { lca: row[3], topTaxpath: row[4], length: 4, identity: 100 };
+  const grouped = await annotationWorkbook({
+    names: headers.slice(7),
+    species: [{ id: row[0], seq: row[1], qual: row[2], annotation, counts: [20, 30, 40] }],
+  }, []);
+  const parsed = await readClassificationXlsx(new File([grouped], 'all.cnt.seq.qual.tax.sp.xlsx'));
+  assert.equal(parsed.text, input, 'The workbook group columns do not eclipse similarly named samples');
+});
+
+test('a multi-sheet XLSX selects the classification sheet and preserves its source row numbers', async () => {
+  const workbook = utils.book_new();
+  utils.book_append_sheet(workbook, utils.aoa_to_sheet([['Readme'], ['taxonomy_path']]), 'Guide');
+  utils.book_append_sheet(workbook, utils.aoa_to_sheet([
+    ['id', 'Taxonomy path', 'note'],
+    ['0012', 'Animalia;Chordata;Mammalia', '=1+2'],
+    [],
+    ['0013', 'Animalia;Arthropoda;Insecta'],
+  ]), 'Taxonomy');
+  const bytes = write(workbook, { type: 'array', bookType: 'xlsx' });
+  const { text, rowNumbers } = await readClassificationXlsx(new File([bytes], 'classification.xlsx'));
+  assert.equal(text, 'id\tTaxonomy path\tnote\n0012\tAnimalia;Chordata;Mammalia\t=1+2\n0013\tAnimalia;Arthropoda;Insecta\t');
+  const result = enrichTable(text, { lookup: () => ({ status: 'unmatched' }) }, { rowNumbers });
+  assert.deepEqual(result.preview.map(({ line, group }) => [line, group]), [[2, '哺乳類'], [4, '昆虫']]);
+});
+
+test('re-annotation updates saved TSV and Excel columns while preserving same-named NAP samples', async () => {
+  const inputHeaders = ['id', 'seq', 'qual', 'lca', 'top.taxpath', 'align.len', 'identity', 'lca', 'taxonomy_path', 'lca.group', 'lca.group.2'];
+  const inputRow = ['001', 'ACGT', 'IIII', 'Test;Old alpha', 'Test;Old beta', 4, 99.5, 20, 30, 40, 50.25];
+  const input = await tsv([inputHeaders, inputRow]).text();
+  const old = enrichTable(input, {
+    lookup: () => ({ japaneseName: '古い和名', rank: 'species', status: 'matched' }),
+    group: () => '古い大分類',
+  });
+  const previousTsv = await old.blob.text();
+  const { blob: previousExcel } = await namesWorkbook(old.blob, old);
+  const { text: parsedExcel } = await readClassificationXlsx(new File([previousExcel], 'previous.xlsx'));
+  const revised = {
+    lookup: path => path === inputRow[3]
+      ? { japaneseName: '新しい和名', rank: 'species', status: 'matched' }
+      : { status: 'unmatched' },
+    group: path => path === inputRow[3] ? '新しい大分類' : '',
+  };
+
+  for (const savedInput of [previousTsv, parsedExcel]) {
+    const refreshed = enrichTable(savedInput, revised);
+    assert.equal(refreshed.rowCount, 1);
+    const { blob } = await namesWorkbook(refreshed.blob, refreshed);
+    const sheet = sheetXml(await packageFiles(blob));
+    const headers = sheetHeaders(sheet);
+    assert.equal(headers.filter(header => header === 'lca.group.3').length, 1);
+    assert.equal(headers.filter(header => header === 'lca.ja.name').length, 1);
+    assert.deepEqual(headers.slice(-4), inputHeaders.slice(-4));
+    assert.match(sheet, /新しい和名/);
+    assert.match(sheet, /新しい大分類/);
+    assert.doesNotMatch(sheet, /古い和名|古い大分類|lca\.group\.4/);
+    const [refreshedHeaders, cells] = (await refreshed.blob.text()).split('\n').map(row => row.split('\t'));
+    assert.equal(cells[refreshedHeaders.indexOf('top.taxpath.ja.name')], '');
+    assert.equal(cells[refreshedHeaders.indexOf('top.taxpath')], inputRow[4]);
+    assert.match(sheet, /<c r="T2"><v>20<\/v><\/c><c r="U2"><v>30<\/v><\/c><c r="V2"><v>40<\/v><\/c><c r="W2"><v>50\.25<\/v><\/c>/);
+  }
+});
+
+test('related DBCLS result columns are updated when a candidate file is used', async () => {
+  const input = 'taxonomy_path\ttaxonomy_path.dbcls.review_candidates\ttaxonomy_path.dbcls.sources\nGenus alpha\t古い候補\t古い出典';
+  const dictionary = { lookup: () => ({ status: 'unmatched' }) };
+  const dbclsText = 'col1,col2,col3,col4,col5,id\nGenus alpha,アルファ,出版社,資料,2020,';
+  const result = enrichTable(input, dictionary, { dbclsText });
+  const [headers, values] = (await result.blob.text()).split('\n').map(row => row.split('\t'));
+  assert.equal(headers.filter(header => header === 'taxonomy_path.dbcls.review_candidates').length, 1);
+  assert.equal(values[headers.indexOf('taxonomy_path.dbcls.review_candidates')], 'アルファ');
+  assert.match(values[headers.indexOf('taxonomy_path.dbcls.sources')], /資料/);
+  assert.match(await enrichTable(input, dictionary).blob.text(), /古い候補\t古い出典/);
 });
 
 test('the Excel blocks follow the source headers and include their DBCLS review fields', async () => {

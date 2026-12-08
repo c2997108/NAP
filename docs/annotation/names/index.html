@@ -28,14 +28,14 @@
         </div>
         <fieldset>
           <legend>入力方法</legend>
-          <label><input id="file-mode" type="radio" name="input-mode" checked> TSVファイル</label>
+          <label><input id="file-mode" type="radio" name="input-mode" checked> Excel・TSVファイル</label>
           <label><input id="paste-mode" type="radio" name="input-mode"> 分類パスを貼り付け</label>
         </fieldset>
         <div id="file-input">
           <p id="handoff-summary" class="handoff-summary" hidden></p>
-          <label id="classification-file-label" class="input-label" for="classification-file">分類結果ファイル（UTF-8）</label>
-          <input id="classification-file" type="file" accept=".tsv,.txt,text/tab-separated-values,text/plain" aria-describedby="file-hint">
-          <p id="file-hint" class="hint">NAPの <code>annotations.tsv</code> や分類グループ別集計表（<code>all.cnt.seq.qual.tax.sp.txt</code>、<code>all.cnt.seq.qual.nt.sp.txt</code>）を選べます。一般のTSVでは <code>taxonomy_path</code> 列を読み込みます。</p>
+          <label id="classification-file-label" class="input-label" for="classification-file">分類結果ファイル（.xlsx、.tsv、.txt）</label>
+          <input id="classification-file" type="file" accept=".xlsx,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/tab-separated-values,text/plain" aria-describedby="file-hint">
+          <p id="file-hint" class="hint">rRNA annotationで保存した <code>all.cnt.seq.qual.tax.sp.xlsx</code> やタブ区切りの分類結果（UTF-8）を選べます。一般の表では1行目に <code>taxonomy_path</code>、<code>lca</code>、<code>top.taxpath</code> のいずれかが必要です。既存の和名・大分類列は今回の照合結果で更新します。</p>
         </div>
         <div id="paste-input" hidden>
           <label class="input-label" for="pasted-paths">分類パス（1行に1件、階層はセミコロン区切り）</label>

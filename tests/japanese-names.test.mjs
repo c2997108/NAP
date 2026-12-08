@@ -45,6 +45,24 @@ test('standard Japanese names cover both full reference paths and pasted scienti
   assert.notEqual(dictionary.lookup(humanPath + ';Homo sapiens neanderthalensis').rank, 'species');
 });
 
+test('タカベ matches both spellings across the MitoFish, BISMaL, and checklist lineages', () => {
+  const accepted = 'Labracoglossa argenteiventris';
+  const alternate = 'Labracoglossa argentiventris';
+  const mitoFish = 'Eukaryota;Opisthokonta;Metazoa;Eumetazoa;Bilateria;Deuterostomia;Chordata;Craniata;Vertebrata;Gnathostomata;Teleostomi;Euteleostomi;Actinopterygii;Actinopteri;Neopterygii;Teleostei;Osteoglossocephalai;Clupeocephala;Euteleosteomorpha;Neoteleostei;Eurypterygia;Ctenosquamata;Acanthomorphata;Euacanthomorphacea;Percomorphaceae;Eupercaria;Centrarchiformes;Terapontoidei;Kyphosidae;Scorpidinae;Labracoglossa';
+  const bismal = 'Eukarya;Opisthokonta;Animalia;Chordata;Vertebrata;Gnathostomata;Pisciformes;Actinopterygii;Perciformes;Percoidei;Kyphosidae;Scorpidinae;Labracoglossa';
+  const checklist = 'k__Animalia;p__Chordata;c__Teleostei;o__Centrarchiformes;f__Scorpididae;g__Labracoglossa';
+  for (const scientific of [accepted, alternate]) {
+    for (const path of [scientific, `${mitoFish};${scientific}`, `${bismal};${scientific}`, `${checklist};s__${scientific}`]) {
+      const result = dictionary.lookup(path);
+      assert.deepEqual(match(result), ['タカベ', 'species', 'matched'], path);
+      assert.equal(result.scientificName, accepted, path);
+      assert.equal(dictionary.group(path), '魚類', path);
+    }
+    const otherFamily = mitoFish.replace(';Kyphosidae;', ';f__Gobiidae;');
+    assert.notEqual(dictionary.lookup(`${otherFamily};${scientific}`).rank, 'species');
+  }
+});
+
 test('XR accepts corroborated ranks in long NAP paths and rejects explicitly contradictory ranks', () => {
   const falcon = 'Eukaryota;Opisthokonta;Metazoa;Eumetazoa;Bilateria;Deuterostomia;Chordata;Craniata;Vertebrata;Gnathostomata;Teleostomi;Euteleostomi;Sarcopterygii;Dipnotetrapodomorpha;Tetrapoda;Amniota;Sauropsida;Sauria;Archelosauria;Archosauria;Dinosauria;Saurischia;Theropoda;Coelurosauria;Aves;Neognathae;Falconiformes;Falconidae;Falco;Falco peregrinus';
   assert.deepEqual(match(dictionary.lookup(falcon)), ['ハヤブサ', 'species', 'matched']);

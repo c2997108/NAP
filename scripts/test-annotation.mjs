@@ -6,6 +6,7 @@ import { fileURLToPath,pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { createServer } from './serve.mjs';
 import { unzipSync,strFromU8 } from '../public/get-consensus/vendor/fflate.mjs';
+import { tableWorkbook } from '../public/shared/table-workbook.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url)),out=path.join(root,'test-results','annotation');await mkdir(out,{recursive:true});
 const full=process.argv.includes('--full-db'),channel=process.env.BROWSER_CHANNEL||'chrome';
 const demo=JSON.parse(await readFile(path.join(root,'public/examples/expected.json'),'utf8'));
@@ -248,6 +249,46 @@ try {
   await names.locator('#start').click();
   await names.locator('#names-result').waitFor({state:'visible',timeout:30000});
   assert.deepEqual(parseTsv(strFromU8(await downloadFile('#save-tsv','previous-result.ja.tsv'))),namedGroup);
+
+  const classificationFile=names.locator('#classification-file');
+  const excelMimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  assert.match(await classificationFile.getAttribute('accept'),/\.xlsx/i);
+  await classificationFile.setInputFiles({name:'unclassified.xlsx',mimeType:excelMimeType,buffer:Buffer.from(consensusWorkbook)});
+  await names.locator('#start').click();
+  await names.locator('#status.error').waitFor({state:'visible',timeout:30000});
+  assert.match(await names.locator('#status').textContent(),/分類列|分類パス|lca/i,'Excel without taxonomy columns should show an input error');
+  assert.equal(await names.locator('#names-result').isVisible(),false);
+
+  const groupedWorkbookName='all.cnt.seq.qual.tax.sp.xlsx';
+  await classificationFile.setInputFiles({name:groupedWorkbookName,mimeType:excelMimeType,buffer:Buffer.from(archive[groupedWorkbookName])});
+  assert.equal(await names.locator('#names-result').isVisible(),false,'Workbook upload waits for the user to start enrichment');
+  await names.locator('#start').click();
+  await names.locator('#names-result').waitFor({state:'visible',timeout:30000});
+  const normalizeNumbers=([headers,...rows])=>[headers,...rows.map(row=>row.map((value,index)=>
+    value!=='' && numericColumns.has(headers[index]) ? Number(value) : value))];
+  const namedFromXlsx=parseTsv(strFromU8(await downloadFile('#save-tsv','all.cnt.seq.qual.tax.sp.ja.tsv')));
+  assert.deepEqual(normalizeNumbers(namedFromXlsx),normalizeNumbers(namedGroup),'Native Stage 3 Excel input yields the same columns and values as grouped TSV');
+  assert.deepEqual(await downloadWorkbookRows('all.cnt.seq.qual.tax.sp.ja.xlsx'),workbookRows,'Excel values and numeric cell types also match the TSV input route');
+  console.log('PASS Stage 4 rejects an unclassified workbook and accepts native Stage 3 XLSX with the same enrichment as grouped TSV');
+
+  const human='Eukaryota;Metazoa;Chordata;Mammalia;Primates;Hominidae;Homo;Homo sapiens';
+  const staleHeaders=['id','lca','lca.ja.name','sample_A','top.taxpath','top.taxpath.group','lca.group','top.taxpath.ja.name','note'];
+  const {blob:staleWorkbook}=await tableWorkbook(staleHeaders,[
+    ['0012',human,'古いLCA和名',149.75,honeybee,'古い最上位大分類','古いLCA大分類','古い最上位和名','残す'],
+  ],{sheetName:'既存の和名',rowCount:1,overflowLocation:'元の表'});
+  await classificationFile.setInputFiles({name:'previous-enrichment.xlsx',mimeType:excelMimeType,buffer:Buffer.from(await staleWorkbook.arrayBuffer())});
+  await names.locator('#start').click();
+  await names.locator('#names-result').waitFor({state:'visible',timeout:30000});
+  const [updatedHeaders,updatedRow]=parseTsv(strFromU8(await downloadFile('#save-tsv','previous-enrichment.ja.tsv')));
+  const enrichmentHeaders=['lca','top.taxpath'].flatMap(prefix=>nameFields.map(field=>`${prefix}.${field}`));
+  const expectedHeaders=[...new Set([...staleHeaders,...enrichmentHeaders])];
+  assert.deepEqual([...updatedHeaders].sort(),expectedHeaders.sort(),'Existing enrichment headings are replaced without duplicate columns');
+  for(const [header,expected] of Object.entries({
+    id:'0012',lca:human,'top.taxpath':honeybee,sample_A:'149.75',note:'残す',
+    'lca.ja.name':'ヒト','lca.group':'哺乳類','top.taxpath.ja.name':'セイヨウミツバチ','top.taxpath.group':'昆虫',
+  })) assert.equal(updatedRow[updatedHeaders.indexOf(header)],expected,header);
+  console.log('PASS Stage 4 replaces stale Japanese names and groups in XLSX while preserving taxonomy paths and sample counts');
+
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.equal(await names.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

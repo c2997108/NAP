@@ -1,18 +1,10 @@
 import { parseTable, parseTableRows } from './core.mjs';
+import { isXlsx, readXlsxWorkbook, xlsxCellText } from './xlsx-input.mjs';
 
-const xlsxType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const shortenedCell = '[全文は all.cnt.seq.qual.clust.txt を参照]';
 
 async function readXlsx(file) {
-  const { read, utils } = await import('../vendor/xlsx.mjs');
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let workbook;
-  try {
-    if (bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 3 || bytes[3] !== 4) throw Error('Missing ZIP signature');
-    workbook = read(bytes, { type: 'array', cellDates: true, cellFormula: false, cellHTML: false, cellText: false });
-  } catch (error) {
-    throw Error('XLSXファイルを読み込めません。Excelで開ける .xlsx ファイルを指定してください。', { cause: error });
-  }
+  const { workbook, decodeCell } = await readXlsxWorkbook(file);
   const sheetName = workbook.SheetNames.find(name => {
     const sheet = workbook.Sheets?.[name];
     return sheet?.A1?.v === 'id' && sheet?.B1?.v === 'seq' && sheet?.C1?.v === 'qual';
@@ -25,12 +17,9 @@ async function readXlsx(file) {
   const sheet = workbook.Sheets[sheetName];
   for (const address of Object.keys(sheet)) {
     if (address.startsWith('!')) continue;
-    const { t, v } = sheet[address];
-    if (t === 'z' || v === '') continue;
-    if (!(t === 's' && typeof v === 'string') && !(t === 'n' && Number.isFinite(v))) throw Error(`XLSXの「${sheetName}」${address}: 文字列または数値のセルを指定してください。`);
-    const value = String(v);
-    if (/[\t\r\n]/.test(value)) throw Error(`XLSXの「${sheetName}」${address}: セル内のタブや改行を除いてください。`);
-    const { r, c } = utils.decode_cell(address);
+    const value = xlsxCellText(sheet[address], sheetName, address);
+    if (value === '') continue;
+    const { r, c } = decodeCell(address);
     if (r > 0 && (c === 1 || c === 2) && value === shortenedCell) {
       throw Error(`XLSXの「${sheetName}」${address}: Excelのセル長上限により配列または品質が省略されています。元の all.cnt.seq.qual.clust.txt を指定してください。`);
     }
@@ -52,7 +41,7 @@ async function readXlsx(file) {
 }
 
 export async function readAnnotationTable(file) {
-  if (/\.xlsx$/i.test(file.name) || file.type === xlsxType) return readXlsx(file);
+  if (isXlsx(file)) return readXlsx(file);
   const sourceText = await file.text();
   return { sourceText, table: parseTable(sourceText) };
 }

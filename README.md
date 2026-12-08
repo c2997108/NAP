@@ -78,7 +78,7 @@ Excelでは、1行目が `id`、`seq`、`qual`、サンプル別カウントの�
 | 微生物など | 菌類、原生生物、細菌、古細菌、ウイルス |
 | オルガネラ | 葉緑体、ミトコンドリア |
 
-ステップ4 **「和名・大分類」** から保存済みの結果も読み込めます。`annotations.tsv`、`all.cnt.seq.qual.tax.txt`、`all.cnt.seq.qual.tax.sp.txt`、`all.cnt.seq.qual.nt.sp.txt` のほか、`taxonomy_path` 列を持つUTF-8 TSVに対応します。分類パスを1行ずつ貼り付けることもできます。元の列に照合結果を加えたExcelまたはUTF-8 BOM付きTSVを保存できます。サンプル別カウント、`nt.identity`、`nt.coverage` はExcelで数値として使えます。照合とファイル作成はブラウザ内で行います。
+ステップ4 **「和名・大分類」** から保存済みの結果も読み込めます。rRNA annotationの `all.cnt.seq.qual.tax.sp.xlsx` のほか、`annotations.tsv`、`all.cnt.seq.qual.tax.txt`、`all.cnt.seq.qual.tax.sp.txt`、`all.cnt.seq.qual.nt.sp.txt` に対応します。一般のExcel（`.xlsx`）やUTF-8 TSVは、1行目に `taxonomy_path`、`lca`、`top.taxpath` のいずれかがあれば読み込めます。複数シートのExcelでは条件を満たす最初のシートを使います。分類パスを1行ずつ貼り付けることもできます。既存の和名・大分類列は今回の照合結果で上書きし、結果をExcelまたはUTF-8 BOM付きTSVで保存できます。サンプル別カウント、`nt.identity`、`nt.coverage` はExcelで数値として使えます。照合とファイル作成はブラウザ内で行います。
 
 Excelでは `lca` の直後に `lca.*`、`top.taxpath` の直後に `top.taxpath.*` をまとめ、各ブロックの最初に和名を表示します。
 

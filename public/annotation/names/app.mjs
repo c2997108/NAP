@@ -39,7 +39,7 @@ function updateControls() {
   $('handoff-summary').hidden = !fromAnnotation;
   const groupCount = Number.isFinite(provenance?.groups) ? ` · ${count(provenance.groups)} 分類グループ` : '';
   $('handoff-summary').textContent = fromAnnotation ? `分類解析から受け取り · ${tableFile.name}${groupCount}` : '';
-  $('classification-file-label').textContent = fromAnnotation ? '別の分類結果ファイルを選択（UTF-8）' : '分類結果ファイル（UTF-8）';
+  $('classification-file-label').textContent = fromAnnotation ? '別の分類結果ファイルを選択（.xlsx、.tsv、.txt）' : '分類結果ファイル（.xlsx、.tsv、.txt）';
   for (const input of inputs) {
     input.disabled = busy;
   }
@@ -219,7 +219,7 @@ function download(blob, extension) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = inputFileName.replace(/\.(?:tsv|txt)$/i, '') + `.ja.${extension}`;
+  link.download = inputFileName.replace(/\.(?:xlsx|tsv|txt)$/i, '') + `.ja.${extension}`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
@@ -249,7 +249,6 @@ $('save-xlsx').addEventListener('click', async () => {
       workbook: result.blob,
       inputFileName,
       rowCount: result.rowCount,
-      napCountWidth: result.napCountWidth,
       excelColumnOrder: result.excelColumnOrder,
     });
     workbook.blob = asBlob(workbook.blob);

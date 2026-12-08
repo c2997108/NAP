@@ -1,4 +1,5 @@
 import { loadJapaneseNames } from '../app/japanese-names.mjs';
+import { isXlsx } from '../app/xlsx-input.mjs';
 import { outputTransfers } from '../../shared/output-blob.mjs';
 import { enrichTable, pastedPathsToTable } from './table.mjs';
 
@@ -11,6 +12,15 @@ async function readUtf8(file) {
   }
 }
 
+async function readClassificationInput(file, paths) {
+  if (!file) return { text: pastedPathsToTable(paths) };
+  if (isXlsx(file)) {
+    const { readClassificationXlsx } = await import('./classification-xlsx.mjs');
+    return readClassificationXlsx(file);
+  }
+  return { text: await readUtf8(file) };
+}
+
 self.onmessage = async ({ data }) => {
   try {
     if (data.workbook) {
@@ -18,18 +28,17 @@ self.onmessage = async ({ data }) => {
       const result = await namesWorkbook(data.workbook, {
         inputFileName: data.inputFileName,
         rowCount: data.rowCount,
-        napCountWidth: data.napCountWidth,
         excelColumnOrder: data.excelColumnOrder,
       });
       self.postMessage({ result }, outputTransfers([result]));
       return;
     }
-    const [text, dictionary, dbclsText] = await Promise.all([
-      data.file ? readUtf8(data.file) : pastedPathsToTable(data.paths),
+    const [{ text, rowNumbers }, dictionary, dbclsText] = await Promise.all([
+      readClassificationInput(data.file, data.paths),
       loadJapaneseNames({ supplementalFiles: data.supplementalFiles }),
       data.dbclsFile ? readUtf8(data.dbclsFile) : null,
     ]);
-    const result = enrichTable(text, dictionary, { dbclsText });
+    const result = enrichTable(text, dictionary, { dbclsText, rowNumbers });
     self.postMessage({ result }, outputTransfers([result]));
   } catch (error) {
     self.postMessage({ error: error.message });
