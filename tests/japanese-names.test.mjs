@@ -41,7 +41,7 @@ test('standard Japanese names cover both full reference paths and pasted scienti
   for (const [path, expected] of cases) assert.deepEqual(match(dictionary.lookup(path)), [expected, 'species', 'matched']);
   assert.equal(dictionary.group('Tridentiger obscurus'), '魚類');
   assert.equal(dictionary.group('Homo sapiens'), '哺乳類');
-  assert.notEqual(dictionary.lookup(fishPath.replace(';Gobiiformes;', ';o__Primates;')).rank, 'species');
+  assert.notEqual(dictionary.lookup(fishPath.replace(';Chordata;', ';p__Mollusca;')).rank, 'species');
   assert.notEqual(dictionary.lookup(humanPath + ';Homo sapiens neanderthalensis').rank, 'species');
 });
 
@@ -59,8 +59,62 @@ test('タカベ matches both spellings across the MitoFish, BISMaL, and checklis
       assert.equal(dictionary.group(path), '魚類', path);
     }
     const otherFamily = mitoFish.replace(';Kyphosidae;', ';f__Gobiidae;');
-    assert.notEqual(dictionary.lookup(`${otherFamily};${scientific}`).rank, 'species');
+    assert.deepEqual(match(dictionary.lookup(`${otherFamily};${scientific}`)), ['タカベ', 'species', 'matched']);
   }
+});
+
+test('the fish species in NAP reference paths receive their standard Japanese names', () => {
+  const prefix = 'Eukaryota;Opisthokonta;Metazoa;Chordata;Actinopterygii;Teleostei';
+  const cases = [
+    ['Kurtiformes;Apogonoidei;Apogonidae;Apogoninae;Apogon;Apogon incertae sedis;Apogon notatus', 'クロホシイシモチ'],
+    ['Mugiliformes;Mugilidae;Mugil;Mugil cephalus', 'ボラ'],
+    ['Gobiiformes;Gobioidei;Gobiidae;Gobionellinae;Rhinogobius;Rhinogobius nagoyae', 'シマヨシノボリ'],
+    ['Osmeriformes;Plecoglossidae;Plecoglossus;Plecoglossus altivelis', 'アユ'],
+  ];
+  for (const [tail, expected] of cases) {
+    const path = `${prefix};${tail}`;
+    assert.deepEqual(match(dictionary.lookup(path)), [expected, 'species', 'matched'], path);
+    assert.equal(dictionary.group(path), '魚類', path);
+  }
+});
+
+test('exact terminal species match through lower-rank changes with compatible broad lineages', () => {
+  const lineage = 'd__Eukaryota;k__Animalia;p__Chordata;c__Actinopterygii';
+  const accepted = `${lineage};o__Exempliformes;f__Examplidae;g__Exemplaria`;
+  const former = `${lineage};o__Oldiformes;f__Oldidae;g__Earliergenus`;
+  const names = makeJapaneseNames([{ name: 'Test checklist', records: [
+    ['species', 'Exemplaria alba', 'レイシュ', accepted],
+    ['species', 'Isolata alba', 'ベツレイシュ', 'g__Isolata'],
+  ] }], [], [{ name: 'XR test source', records: [
+    ['species', 'Exemplaria beta', 'ニシュ', accepted],
+  ] }]);
+  for (const [species, expected] of [['Exemplaria alba', 'レイシュ'], ['Exemplaria beta', 'ニシュ']]) {
+    const complete = `${former};s__${species}`;
+    assert.deepEqual(match(names.lookup(complete)), [expected, 'species', 'matched']);
+    for (const [from, to] of [
+      ['d__Eukaryota', 'd__Bacteria'],
+      ['k__Animalia', 'k__Fungi'],
+      ['p__Chordata', 'p__Mollusca'],
+      ['c__Actinopterygii', 'c__Mammalia'],
+    ]) assert.deepEqual(match(names.lookup(complete.replace(from, to))), ['', '', 'unmatched']);
+  }
+  assert.deepEqual(match(names.lookup('d__Eukaryota;k__Animalia;g__Exemplaria;s__Exemplaria beta')), ['', '', 'unmatched']);
+  assert.notEqual(names.lookup(`${former};g__Exemplaria alba`).rank, 'species');
+  assert.notEqual(names.lookup(`${former};s__Exemplaria beta;s__Exemplaria alba`).rank, 'species');
+  assert.deepEqual(match(names.lookup('d__Eukaryota;g__Isolata;s__Isolata alba')), ['ベツレイシュ', 'species', 'matched']);
+  assert.deepEqual(match(names.lookup('d__Bacteria;g__Isolata;s__Isolata alba')), ['', '', 'unmatched']);
+});
+
+test('unresolved conflicting exact species names do not become matches through relaxed lower ranks', () => {
+  const lineage = 'd__Eukaryota;k__Animalia;p__Chordata;c__Actinopterygii';
+  const first = `${lineage};o__Exempliformes;f__Examplidae;g__Exemplaria`;
+  const second = `${lineage};o__Otheriformes;f__Otheridae;g__Othergenus`;
+  const names = makeJapaneseNames([{ name: 'Test checklist', records: [
+    ['species', 'Exemplaria alba', 'レイシュ', first],
+    ['species', 'Exemplaria alba', 'ベツシュ', second],
+  ] }]);
+  assert.deepEqual(match(names.lookup(`${first};s__Exemplaria alba`)), ['レイシュ', 'species', 'matched']);
+  assert.deepEqual(match(names.lookup(`${lineage};o__Oldiformes;f__Oldidae;g__Oldgenus;s__Exemplaria alba`)), ['', '', 'ambiguous']);
 });
 
 test('XR accepts corroborated ranks in long NAP paths and rejects explicitly contradictory ranks', () => {
@@ -76,7 +130,7 @@ test('homonyms, unresolved subspecies and pseudo-taxa do not inherit misleading 
   assert.notEqual(dictionary.lookup(seaFish).japaneseName, 'チチタケ属');
   assert.notEqual(dictionary.lookup('Eukaryota;Metazoa;Porifera;Corticium;Corticium candelabrum').japaneseName, 'コウヤクタケ属');
   assert.notEqual(dictionary.lookup(fish + ';Oryzias latipes subsp. Unresolved').rank, 'species');
-  assert.notEqual(dictionary.lookup(fish.replace('Adrianichthyidae', 'f__Lactariidae')).japaneseName, 'ミナミメダカ');
+  assert.notEqual(dictionary.lookup(fish.replace(';Chordata;', ';p__Porifera;')).japaneseName, 'ミナミメダカ');
   for (const path of ['', 'No Hit', 'unknown', 'internal_control']) {
     assert.equal(dictionary.lookup(path).status, 'not_applicable');
   }

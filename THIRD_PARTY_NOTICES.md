@@ -45,4 +45,8 @@ The Japanese species name ヒト for `Homo sapiens` is from the [National Museum
 
 The JAF List name タカベ is matched under both `Labracoglossa argenteiventris` and `Labracoglossa argentiventris`, following [Catalogue of Life on GBIF](https://www.gbif.org/taxon/3RKPB) and [JAMSTEC BISMaL](https://www.godac.jamstec.go.jp/bismal/j/view/9024117). The species records also cover the Kyphosidae lineages documented by [NCBI Taxonomy](https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi?command=show&id=603454&mode=tree) and BISMaL.
 
+The JAF List name クロホシイシモチ for `Ostorhinchus notatus` also covers its documented synonym `Apogon notatus`. [JAMSTEC BISMaL](https://www.godac.jamstec.go.jp/bismal/j/view/9005592)
+
+The Japanese species name ボラ for `Mugil cephalus` is from the [National Ainu Museum's Ainu and Nature Digital Illustrated Guide](https://ainugo.nam.go.jp/siror/book/detail_sp.php?book_id=A0007&page=book). アユ for `Plecoglossus altivelis` is from the [National Museum of Nature and Science Japanese freshwater fish specimen database](https://fishcol.kahaku.go.jp/fish/servlet/FishDetail?NO=NSMT-P+SK+0000726).
+
 The supplemental `annotation/names/catalogue-of-life.json.gz` is derived from [Catalogue of Life Extended Release, 2026-11-20](https://doi.org/10.48580/dgzzc). It extracts Japanese names and the ancestry of the relevant taxa. The release is available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unless otherwise indicated. The extracted snapshot includes citations and terms for the contributing source datasets. See [Catalogue of Life data access](https://www.catalogueoflife.org/howto/access).

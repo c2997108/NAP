@@ -21,6 +21,8 @@ from prepare_japanese_herpetology import herpetology_source
 ROOT = Path(__file__).resolve().parents[1]
 JAF_PAGE = "https://ipt.kahaku.go.jp/resource?r=20260314_jaflist&v=1.5"
 HUMAN_PAGE = "https://db.kahaku.go.jp/exh/col_z1_01/1753137"
+MULLET_PAGE = "https://ainugo.nam.go.jp/siror/book/detail_sp.php?book_id=A0007&page=book"
+AYU_PAGE = "https://fishcol.kahaku.go.jp/fish/servlet/FishDetail?NO=NSMT-P+SK+0000726"
 PLANTS_PAGE = "https://gbif.jp/activities/checklist/wamei_checklist_110/"
 FERNS_PAGE = "https://ipt.kahaku.go.jp/resource?r=fglistv2&v=1.4"
 FUNGI_PAGE = "https://www.mycology-jp.org/html/checklist_wlist.html"
@@ -171,6 +173,16 @@ def fish_records(content):
                 yield rank, scientific, japanese, path, accepted
             continue
         yield record
+        if (rank, scientific, japanese) == ("species", "Ostorhinchus notatus", "クロホシイシモチ"):
+            # BISMaL documents Apogon notatus as a synonym and places the
+            # accepted genus under Perciformes. MitoFish uses the old genus
+            # Apogon under Kurtiformes in its NCBI-derived reference path.
+            for order, genus in (
+                ("Kurtiformes", "Apogon"),
+                ("Perciformes", "Ostorhinchus"),
+            ):
+                path = f"k__Animalia;p__Chordata;o__{order};f__Apogonidae;g__{genus}"
+                yield rank, "Apogon notatus", japanese, path, scientific
         if (rank, scientific) == ("species", "Tridentiger obscurus"):
             # Retain the JAF name for this species under the Gobiidae
             # classifications documented by OBIS and BISMaL.
@@ -316,6 +328,17 @@ def source(name, url, license_name, records, required_ancestor=None):
     return result
 
 
+def museum_fish_sources():
+    return [
+        source("国立アイヌ民族博物館 アイヌと自然デジタル図鑑（ボラ）", MULLET_PAGE, "学名・和名を参照", [
+            ("species", "Mugil cephalus", "ボラ", "k__Animalia;p__Chordata;o__Mugiliformes;f__Mugilidae;g__Mugil"),
+        ]),
+        source("国立科学博物館 日本産淡水魚類標本データベース（アユ）", AYU_PAGE, "学名・和名を参照", [
+            ("species", "Plecoglossus altivelis", "アユ", "k__Animalia;p__Chordata;o__Osmeriformes;f__Plecoglossidae;g__Plecoglossus"),
+        ]),
+    ]
+
+
 def build():
     jaf = download(
         "https://ipt.kahaku.go.jp/archive.do?r=20260314_jaflist&v=1.5",
@@ -344,6 +367,7 @@ def build():
         source("国立科学博物館 常設展示データベース（ヒト）", HUMAN_PAGE, "学名・和名を参照", [
             ("species", "Homo sapiens", "ヒト", "k__Animalia;p__Chordata;c__Mammalia;o__Primates;f__Hominidae;g__Homo"),
         ]),
+        *museum_fish_sources(),
         source("山ノ内崇志ほか・JBIF 維管束植物和名チェックリスト ver. 1.10", PLANTS_PAGE,
                "CC BY 4.0", plant_records(plants)),
         source("海老原淳・国立科学博物館 FernGreenList ver. 2.0（IPT v1.4）", FERNS_PAGE,

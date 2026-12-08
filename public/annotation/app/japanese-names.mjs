@@ -105,16 +105,22 @@ function addToRank(map, rank, name) {
 // Long NAP paths contain unranked clades which some checklists place at
 // phylum, class or order. Exact names at those ranks can coexist with them.
 const strictRank = rank => rank !== 'phylum' && rank !== 'class' && rank !== 'order';
+const variableSpeciesRanks = new Set(['order', 'family', 'genus']);
 
-function compatible(record, context, explicitContext, rankOf, requireLineage) {
+function compatible(record, context, explicitContext, rankOf, requireLineage, allowSpeciesLineageDifferences = false) {
   const domains = context.get('domain');
   if (record.domain && domains && (domains.size !== 1 || !domains.has(record.domain))) return false;
+  if (record.rank === 'species') {
+    if ((context.get('kingdom')?.size ?? 0) > 1) return false;
+    if (!record.domain && domains && (domains.size !== 1 || !domains.has('eukaryota'))) return false;
+  }
   let corroborated = !requireLineage;
   for (const ancestor of record.ancestors) {
     const rank = rankOf(ancestor);
     const explicit = requireLineage && explicitContext.get(rank);
     const names = explicit || context.get(rank);
-    if (names && (!names.has(ancestor.name) || (names.size > 1 && (explicit || !requireLineage || strictRank(rank))))) return false;
+    const checkAncestry = !allowSpeciesLineageDifferences || !variableSpeciesRanks.has(rank);
+    if (checkAncestry && names && (!names.has(ancestor.name) || (names.size > 1 && (explicit || !requireLineage || strictRank(rank))))) return false;
     // A species' genus is already in its binomial, so check an additional rank
     // for XR records. Domain alone gives too little evidence of identity.
     if (names?.has(ancestor.name) && rank && rank !== 'domain'
@@ -136,10 +142,16 @@ function rankedMatches(tokens, { byName, rankOf }, requireLineage = false) {
   });
   const context = new Map(), explicitContext = new Map(), seen = new Set();
   for (const [position, token] of rankedTokens.entries()) {
-    const matches = (byName.get(token.name) || []).filter(record => (!token.rank || token.rank === record.rank)
+    const candidatesForName = (byName.get(token.name) || []).filter(record => (!token.rank || token.rank === record.rank)
       && (record.rank !== 'species' || position === tokens.length - 1)
-      && (!record.requiredAncestor || seen.has(record.requiredAncestor))
-      && compatible(record, context, explicitContext, rankOf, requireLineage));
+      && (!record.requiredAncestor || seen.has(record.requiredAncestor)));
+    const matches = candidatesForName.filter(record => compatible(record, context, explicitContext, rankOf, requireLineage));
+    if (position === tokens.length - 1 && !matches.some(record => record.rank === 'species')) {
+      // When the terminal name is exact, retry species with alternate
+      // intermediate classifications. Higher ranks still disambiguate names.
+      matches.push(...candidatesForName.filter(record => record.rank === 'species'
+        && compatible(record, context, explicitContext, rankOf, requireLineage, true)));
+    }
     const ambiguousRank = new Set(matches.map(record => record.rank)).size > 1;
     for (const record of matches) {
       if (!candidates.has(record.rank)) candidates.set(record.rank, []);
