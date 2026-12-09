@@ -54,6 +54,51 @@ function supplementalSource(file, text) {
   return records;
 }
 
+const rankSuffixes = { genus: '属', family: '科', order: '目' };
+// "ベタ属 (トウギョ属)" and "キクチカニダマシ属." end with a note after the name.
+const trailingNote = /^(.*?)\s*(?:\(([^()]*)\)|\.)$/;
+// A few source names have a kanji that looks like a katakana letter, as in
+// 二ホンヒラムシ (kanji 二 for ニ). Between katakana letters, at the start before
+// one, or after one at the end of the name, these are read as katakana.
+const katakanaLookalikes = { 二: 'ニ', 卜: 'ト', 力: 'カ', 工: 'エ', 口: 'ロ', 夕: 'タ' };
+const lookalike = /(?<=[ァ-ヺー])[二卜力工口夕](?=[ァ-ヺー]|[科属目]?$)|^[二卜力工口夕](?=[ァ-ヺー])/gu;
+const withKatakana = fields => {
+  const japaneseName = fields[2].replace(lookalike, letter => katakanaLookalikes[letter]);
+  return japaneseName === fields[2] ? fields : [fields[0], fields[1], japaneseName, ...fields.slice(3)];
+};
+
+// Some bundled genus and family names lack the rank suffix. They may be the
+// stem of the name, the name of a member species or a name at another rank.
+// A name takes the suffix only when a bundled dictionary gives that suffixed
+// form for the same scientific name. Other names without the suffix are not
+// used. Look-alike kanji are read first. Names from the user's own
+// dictionaries are kept as written.
+function normalizedBundledNames(groups) {
+  groups = groups.map(sources => sources.map(source => ({ ...source, records: source.records.map(withKatakana) })));
+  const keys = ([rank, scientificName, , , accepted = '']) => [scientificName, accepted]
+    .filter(Boolean).map(name => `${rank}\t${clean(name).toLowerCase()}`);
+  const attested = new Set();
+  for (const { records } of groups.flat()) {
+    for (const fields of records) {
+      const suffix = rankSuffixes[fields[0]];
+      const name = suffix && clean(fields[2]);
+      if (name?.endsWith(suffix)) for (const key of keys(fields)) attested.add(`${key}\t${name}`);
+    }
+  }
+  const withSuffix = fields => {
+    const suffix = rankSuffixes[fields[0]];
+    const name = suffix && clean(fields[2]);
+    if (!suffix || name.endsWith(suffix)) return [fields];
+    const [, stem = name, note] = trailingNote.exec(name) || [];
+    const renamed = japaneseName => [[fields[0], fields[1], japaneseName, ...fields.slice(3)]];
+    // A note that gives another name at the same rank leaves the first name.
+    if (stem.endsWith(suffix) && (note === undefined || note.endsWith(suffix))) return renamed(stem);
+    const suffixed = stem.endsWith(suffix) ? stem : stem + suffix;
+    return keys(fields).some(key => attested.has(`${key}\t${suffixed}`)) ? renamed(suffixed) : [];
+  };
+  return groups.map(sources => sources.map(source => ({ ...source, records: source.records.flatMap(withSuffix) })));
+}
+
 function nameIndex(sources, supplemental = []) {
   const byName = new Map();
   const rankByName = new Map();
@@ -83,9 +128,12 @@ function nameIndex(sources, supplemental = []) {
     if (!byName.has(name)) byName.set(name, []);
     byName.get(name).push({ rank, scientificName: accepted || scientificName, japaneseName, source, ancestors, requiredAncestor, domain });
   };
-  for (const { name, url, records, requiredAncestor } of sources) {
+  for (const { name, url, records, requiredAncestor, pageUrl } of sources) {
     const citation = url ? `${name} (${url})` : name;
-    for (const fields of records) add(fields, citation, requiredAncestor?.toLowerCase());
+    // A sixth field names the page that supports the record, such as a
+    // Wikipedia article, so each name can be traced to its source.
+    const pageCitation = page => `${name}「${page}」 (${pageUrl}${page.replace(/ /g, '_').replace(/[%?#"<>]/g, encodeURIComponent)})`;
+    for (const fields of records) add(fields, pageUrl && fields[5] ? pageCitation(fields[5]) : citation, requiredAncestor?.toLowerCase());
   }
   for (const { fields, source } of supplemental) add(fields, source);
 
@@ -167,9 +215,11 @@ function rankedMatches(tokens, { byName, rankOf }, requireLineage = false) {
   return candidates;
 }
 
-export function makeJapaneseNames(sources, supplemental = [], catalogue = []) {
+export function makeJapaneseNames(sources, supplemental = [], catalogue = [], wikipedia = []) {
+  [sources, catalogue, wikipedia] = normalizedBundledNames([sources, catalogue, wikipedia]);
   const primaryIndex = nameIndex(sources, supplemental);
   const catalogueIndex = nameIndex(catalogue);
+  const wikipediaIndex = nameIndex(wikipedia);
   const group = path => {
     const fromPath = taxonomicGroup(path);
     if (fromPath) return fromPath;
@@ -201,10 +251,13 @@ export function makeJapaneseNames(sources, supplemental = [], catalogue = []) {
     const tokens = pathTokens(host ? `${hostLineage};s__${host}` : raw);
     if (!tokens.length) return emptyMatch('not_applicable');
     const primary = rankedMatches(tokens, primaryIndex);
-    let xr;
+    let xr, wp;
     let ambiguous = false;
     for (const rank of ranks) {
-      const matches = primary.get(rank) || (xr ??= rankedMatches(tokens, catalogueIndex, true)).get(rank);
+      // Wikipedia is the last source at each rank. Like XR, its records need
+      // a corroborating ancestor in the path.
+      const matches = primary.get(rank) || (xr ??= rankedMatches(tokens, catalogueIndex, true)).get(rank)
+        || (wp ??= rankedMatches(tokens, wikipediaIndex, true)).get(rank);
       if (!matches) continue;
       const { position, record } = matches[0];
       const name = record.japaneseName.normalize('NFC'), scientific = clean(record.scientificName).toLowerCase();
@@ -224,7 +277,7 @@ export function makeJapaneseNames(sources, supplemental = [], catalogue = []) {
     }
     return emptyMatch(ambiguous ? 'ambiguous' : 'unmatched');
   };
-  return { lookup, group, sources: [...sources, ...catalogue].map(({ name, url, license, records }) => ({ name, url, license, records: records.length })) };
+  return { lookup, group, sources: [...sources, ...catalogue, ...wikipedia].map(({ name, url, license, records }) => ({ name, url, license, records: records.length })) };
 }
 
 async function readDictionary(url, signal) {
@@ -246,17 +299,19 @@ async function readDictionary(url, signal) {
 
 export async function loadJapaneseNames({ supplementalFiles = [], signal } = {}) {
   const notes = [];
-  const [sources, supplements, catalogue] = await Promise.all([
+  const optional = (file, label) => readDictionary(new URL(`../names/${file}`, import.meta.url), signal).catch(() => {
+    signal?.throwIfAborted();
+    notes.push(`${label} の補足辞書を読み込めなかったため、利用可能な辞書で照合しました。`);
+    return [];
+  });
+  const [sources, supplements, catalogue, wikipedia] = await Promise.all([
     readDictionary(new URL('../names/dictionary.json', import.meta.url), signal),
     Promise.all(supplementalFiles.map(async file => supplementalSource(file.name, await file.text()))),
-    readDictionary(new URL('../names/catalogue-of-life.json.gz', import.meta.url), signal).catch(() => {
-      signal?.throwIfAborted();
-      notes.push('Catalogue of Life XR の補足辞書を読み込めなかったため、利用可能な辞書で照合しました。');
-      return [];
-    }),
+    optional('catalogue-of-life.json.gz', 'Catalogue of Life XR'),
+    optional('wikipedia.json.gz', '日本語版ウィキペディア'),
   ]);
   signal?.throwIfAborted();
-  return { ...makeJapaneseNames(sources, supplements.flat(), catalogue), warnings: notes };
+  return { ...makeJapaneseNames(sources, supplements.flat(), catalogue, wikipedia), warnings: notes };
 }
 
 export const japaneseNameColumns = prefix => ['ja.name', 'ja.rank', 'ja.scientific_name', 'ja.source', 'ja.status'].map(field => `${prefix}.${field}`);

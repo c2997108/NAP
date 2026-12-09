@@ -154,7 +154,7 @@ test('XR fills a missing rank with corroborating ancestry and respects checklist
   const familyPath = 'k__Animalia;p__Chordata;o__Exempliformes;f__Examplidae';
   const genusPath = familyPath + ';g__Exemplaria';
   const primary = [{ name: 'Curated checklist', records: [
-    ['family', 'Examplidae', 'レイカ', 'k__Animalia;p__Chordata;o__Exempliformes'],
+    ['family', 'Examplidae', 'レイ科', 'k__Animalia;p__Chordata;o__Exempliformes'],
     ['species', 'Exemplaria alba', 'キジュンシュ', genusPath],
     ['species', 'Exemplaria minor', 'コシュ', genusPath],
     ['species', 'Exemplaria minor', 'ショウシュ', genusPath],
@@ -166,17 +166,116 @@ test('XR fills a missing rank with corroborating ancestry and respects checklist
     ['species', 'Exemplaria minor', 'コシュ', genusPath],
     ['species', 'Exemplaria varia', 'ダイニシュ', genusPath],
     ['species', 'Exemplaria varia', 'ダイサンシュ', genusPath],
-    ['genus', 'Exemplaria', 'レイゾク', familyPath],
+    ['genus', 'Exemplaria', 'レイ属', familyPath],
   ] }];
   const names = makeJapaneseNames(primary, [], catalogue);
   const path = scientific => `${genusPath};s__${scientific}`;
   assert.equal(names.lookup(path('Exemplaria alba')).source, 'Curated checklist');
   assert.deepEqual(match(names.lookup(path('Exemplaria beta'))), ['ニシュ', 'species', 'matched']);
   assert.equal(names.lookup(path('Exemplaria beta')).source, 'XR test source');
-  assert.deepEqual(match(names.lookup(path('Exemplaria minor'))), ['レイゾク', 'genus', 'fallback']);
-  assert.deepEqual(match(names.lookup(path('Exemplaria varia'))), ['レイゾク', 'genus', 'fallback']);
-  assert.deepEqual(match(names.lookup('Animalia;Exemplaria;Exemplaria beta')), ['レイゾク', 'genus', 'fallback']);
+  assert.deepEqual(match(names.lookup(path('Exemplaria minor'))), ['レイ属', 'genus', 'fallback']);
+  assert.deepEqual(match(names.lookup(path('Exemplaria varia'))), ['レイ属', 'genus', 'fallback']);
+  assert.deepEqual(match(names.lookup('Animalia;Exemplaria;Exemplaria beta')), ['レイ属', 'genus', 'fallback']);
   assert.equal(names.lookup('Animalia;f__Otheridae;Exemplaria;Exemplaria beta').rank, '');
+});
+
+test('genus and family names take the rank suffix only when a bundled dictionary gives that form', () => {
+  const lineage = 'k__Animalia;p__Chordata;c__Actinopterygii;o__Exempliformes;f__Examplidae';
+  const path = genus => `${lineage};g__${genus}`;
+  const primary = [{ name: 'Curated checklist', records: [
+    // An unnamed species filed as a genus record names one species only.
+    ['genus', 'Exemplaria', 'ミメイシュ', lineage],
+    ['family', 'Examplidae', 'レイ科 (ベツ科)', 'k__Animalia;p__Chordata;o__Exempliformes'],
+  ] }];
+  const catalogue = [{ name: 'XR test source', records: [
+    ['genus', 'Exemplaria', 'レイ', lineage],
+    ['genus', 'Synonymia', 'レイ', lineage, 'Exemplaria'],
+    ['genus', 'Otheria', 'ベツシュ', lineage],
+    ['genus', 'Rankia', 'レイ亜科', lineage],
+  ] }];
+  const wikipedia = [{ name: 'Wiki test', url: 'https://example.org/', pageUrl: 'https://example.org/wiki/', records: [
+    ['genus', 'Exemplaria', 'レイ属', lineage, '', 'レイ属'],
+  ] }];
+  const names = makeJapaneseNames(primary, [], catalogue, wikipedia);
+  const genus = names.lookup(path('Exemplaria'));
+  assert.deepEqual(match(genus), ['レイ属', 'genus', 'matched']);
+  assert.equal(genus.source, 'XR test source');
+  assert.deepEqual(match(names.lookup(path('Synonymia'))), ['レイ属', 'genus', 'matched']);
+  assert.equal(names.lookup(path('Synonymia')).scientificName, 'Exemplaria');
+  assert.deepEqual(match(names.lookup(path('Otheria'))), ['レイ科', 'family', 'fallback']);
+  assert.deepEqual(match(names.lookup(path('Rankia'))), ['レイ科', 'family', 'fallback']);
+  assert.deepEqual(names.sources.map(source => source.records), [1, 2, 1]);
+  // Names from the user's own dictionaries are kept as written.
+  const own = makeJapaneseNames(primary, [{ source: 'My list', fields: ['genus', 'Otheria', 'ジブンノナ', lineage, ''] }], catalogue);
+  assert.deepEqual(match(own.lookup(path('Otheria'))), ['ジブンノナ', 'genus', 'matched']);
+});
+
+test('a kanji that looks like a katakana letter is read as katakana in bundled names', () => {
+  const lineage = 'k__Animalia;p__Chordata;c__Actinopterygii;o__Exempliformes;f__Examplidae';
+  const genusPath = `${lineage};g__Exemplaria`;
+  const catalogue = [{ name: 'XR test source', records: [
+    ['species', 'Exemplaria alba', '二ホンレイ', genusPath],
+    ['species', 'Exemplaria beta', 'レイガ二', genusPath],
+    ['species', 'Exemplaria gamma', '大口レイ', genusPath],
+    ['genus', 'Exemplaria', 'ア力レイ属', lineage],
+  ] }];
+  const names = makeJapaneseNames([], [{ source: 'My list', fields: ['species', 'Exemplaria delta', '二ホンジブン', genusPath, ''] }], catalogue);
+  const path = scientific => `${genusPath};s__${scientific}`;
+  assert.equal(names.lookup(path('Exemplaria alba')).japaneseName, 'ニホンレイ');
+  assert.equal(names.lookup(path('Exemplaria beta')).japaneseName, 'レイガニ');
+  assert.equal(names.lookup(path('Exemplaria gamma')).japaneseName, '大口レイ');
+  assert.equal(names.lookup(path('Exemplaria epsilon')).japaneseName, 'アカレイ属');
+  assert.equal(names.lookup(path('Exemplaria delta')).japaneseName, '二ホンジブン');
+  const flatworm = dictionary.lookup('k__Animalia;p__Platyhelminthes;o__Polycladida;f__Discocelidae;g__Discocelis;s__Discocelis japonica');
+  assert.deepEqual(match(flatworm), ['ニホンヒラムシ', 'species', 'matched']);
+});
+
+test('bundled genus names that name a species or carry a note are corrected', () => {
+  const ray = 'Eukaryota;Obazoa;Opisthokonta;Metazoa;Craniata;Craniata_X;Chondrichthyes;Squalus;Squalus_acanthias';
+  const teleostei = 'Eukaryota;Opisthokonta;Metazoa;Eumetazoa;Bilateria;Deuterostomia;Chordata;Craniata;Vertebrata;Gnathostomata;Teleostomi;Euteleostomi;Actinopterygii;Actinopteri;Neopterygii;Teleostei;Osteoglossocephalai;Clupeocephala;Euteleosteomorpha;Neoteleostei;Eurypterygia;Ctenosquamata;Acanthomorphata;Euacanthomorphacea;Percomorphaceae';
+  assert.deepEqual(match(dictionary.lookup(ray)), ['ツノザメ属', 'genus', 'fallback']);
+  assert.deepEqual(match(dictionary.lookup(`${teleostei};Ovalentaria;Ovalentaria incertae sedis;Pomacentridae;Chromis;Chromis alta`)), ['スズメダイ属', 'genus', 'fallback']);
+  assert.deepEqual(match(dictionary.lookup(`${teleostei};Anabantaria;Anabantiformes;Anabantoidei;Osphronemidae;Macropodinae;Betta;Betta pi`)), ['ベタ属', 'genus', 'fallback']);
+});
+
+test('Japanese Wikipedia is the last source at each rank and needs corroborating ancestry', () => {
+  const lineage = 'd__Eukaryota;k__Animalia;p__Chordata;c__Actinopterygii;o__Exempliformes;f__Examplidae';
+  const genusPath = lineage + ';g__Exemplaria';
+  const primary = [{ name: 'Curated checklist', records: [
+    ['species', 'Exemplaria alba', 'キジュンシュ', genusPath],
+    ['genus', 'Exemplaria', 'レイ属', lineage],
+    ['genus', 'Exemplaria', 'ベツ属', lineage],
+  ] }];
+  const catalogue = [{ name: 'XR test source', records: [['species', 'Exemplaria beta', 'ニシュ', genusPath]] }];
+  const wikipedia = [{ name: 'Wiki test', url: 'https://example.org/', pageUrl: 'https://example.org/wiki/', records: [
+    ['species', 'Exemplaria alba', 'ウィキシュ', genusPath, '', 'ウィキシュ'],
+    ['species', 'Exemplaria beta', 'ウィキニシュ', genusPath, '', 'ウィキニシュ'],
+    ['species', 'Exemplaria gamma', 'サンシュ', genusPath, '', 'サンシュ (魚)'],
+    ['genus', 'Exemplaria', 'ウィキ属', lineage, '', 'ウィキ属'],
+    ['family', 'Examplidae', 'ウィキ科', lineage.replace(';f__Examplidae', ''), '', 'ウィキ科'],
+  ] }];
+  const names = makeJapaneseNames(primary, [], catalogue, wikipedia);
+  const path = scientific => `${genusPath};s__${scientific}`;
+  assert.equal(names.lookup(path('Exemplaria alba')).japaneseName, 'キジュンシュ');
+  assert.equal(names.lookup(path('Exemplaria beta')).japaneseName, 'ニシュ');
+  const gamma = names.lookup(path('Exemplaria gamma'));
+  assert.deepEqual(match(gamma), ['サンシュ', 'species', 'matched']);
+  assert.equal(gamma.source, 'Wiki test「サンシュ (魚)」 (https://example.org/wiki/サンシュ_(魚))');
+  // Competing checklist names skip the genus; Wikipedia does not decide them.
+  assert.deepEqual(match(names.lookup(path('Exemplaria delta'))), ['ウィキ科', 'family', 'fallback']);
+  assert.deepEqual(match(names.lookup('Exemplaria gamma')), ['', '', 'unmatched']);
+  assert.notEqual(names.lookup(path('Exemplaria gamma').replace('c__Actinopterygii', 'c__Mammalia')).japaneseName, 'サンシュ');
+  assert.equal(names.sources.at(-1).records, 5);
+});
+
+test('the bundled Wikipedia supplement names common bacteria and cites the article', () => {
+  const bacterium = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia-Shigella;Escherichia coli';
+  const result = dictionary.lookup(bacterium);
+  assert.deepEqual(match(result), ['大腸菌', 'species', 'matched']);
+  assert.equal(result.source, '日本語版ウィキペディア（2026-12-01版）「大腸菌」 (https://ja.wikipedia.org/wiki/大腸菌)');
+  assert.deepEqual(match(dictionary.lookup(bacterium.split(';').slice(0, -2).join(';'))), ['腸内細菌科', 'family', 'matched']);
+  assert.notEqual(dictionary.lookup(bacterium.replace('Bacteria;', 'Eukaryota;')).rank, 'species');
+  assert.equal(dictionary.lookup('Escherichia coli').japaneseName, '');
 });
 
 test('eukaryotic names are excluded on bacterial paths except for recognized SILVA host names', () => {
