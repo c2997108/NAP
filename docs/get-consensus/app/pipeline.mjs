@@ -312,7 +312,7 @@ export class ConsensusPipeline {
     const scope=(label='',signal)=>toolScope(this.tools,{label,signal,options:o,onCommand:()=>{commands++;},onProgress:p=>this.onProgress({
       ...p,commands,parallel:parallel && {...parallel,activeAlignments:alignmentSlots.active,activeBlastBatches:blastSlots.active,blastBatchLimit},...tracker?.snapshot(),
     })});
-    const global=scope('',signal),{files,warnings,save,emit,run,align}=global;
+    const global=scope('',signal),{files,warnings,save,emit,run}=global;
     const merge=local=>{for(const [name,data] of local.files) files.set(name,data);warnings.push(...local.warnings);};
     if(!inputFiles?.length) throw new Error('FASTQ ファイルを選択してください。');
     const usedNames=new Set();
@@ -383,7 +383,6 @@ export class ConsensusPipeline {
     tracker.setGlobal('全サンプルの統合',0);emit('全サンプルのコンセンサスを CD-HIT で統合');
     const word=o.allIdentity>=.7?5:o.allIdentity>=.6?4:o.allIdentity>=.5?3:2;
     const cd=await run('cd-hit',['-i','all.fa','-c',String(o.allIdentity),'-n',String(word),'-T','1','-o','centers.fa','-M','0','-d','0'],{files:{'all.fa':fasta(sortedEntries)},outputs:['centers.fa','centers.fa.clstr']});
-    tracker.setGlobal('代表配列のアラインメント',.4);emit('全サンプル統合完了');
     save('output-all-center.fasta',cd.files['centers.fa']);save('output-all-center.fasta.clstr',cd.files['centers.fa.clstr']);
     const groups=[]; let group;
     for(const line of decode(cd.files['centers.fa.clstr']).split('\n')) {
@@ -395,12 +394,12 @@ export class ConsensusPipeline {
     if(representatives.some(r=>!r)) throw new Error('CD-HIT クラスターの対応に失敗しました。');
     save('output-all-center.fasta.clstr.uc',groups.map((g,i)=>[...g].sort((a,b)=>allMap.get(b).count-allMap.get(a).count || compare(a,b)).map(id=>`${id}\t${i+1}\t${allMap.get(id).count}\n`).join('')).join(''));
     save('output-all-clusters.max.uc.fasta',fasta(representatives));
-    const allAlignment=await align(representatives,p=>tracker.setGlobal('代表配列のアラインメント',.4+.4*p.fraction)); save('output-all-clusters.max.uc.fasta.mafft',allAlignment);
+    tracker.setGlobal('全サンプルの統合',.5);emit('全サンプル統合完了');
     const names=samples.map(s=>s.name).sort(compare);
     let rawRows;
     {
       // Scope the reference database and per-sample counts to BLAST aggregation.
-      tracker.setGlobal('BLASTデータベース生成',.8);emit('BLAST データベースを生成');
+      tracker.setGlobal('BLASTデータベース生成',.5);emit('BLAST データベースを生成');
       const db=await run('makeblastdb',['-in','references.fa','-dbtype','nucl','-blastdb_version','4','-out','db'],{files:{'references.fa':fasta(representatives)},outputs:null});
       const dbFiles=Object.fromEntries(Object.entries(db.files).filter(([name])=>name.startsWith('db.')));
       if(!Object.keys(dbFiles).length) throw new Error('BLAST データベースが生成されませんでした。');
@@ -470,6 +469,6 @@ export class ConsensusPipeline {
       compatibilityNotes:['SNP and INDEL records are merged; upstream shell incorrectly counts VCF headers and drops INDELs.','Tied consensus bases use lexical order; upstream uses unseeded random.choice.','Equal-count representatives and read ordering use deterministic lexical order.','Legacy singleton clusters are accepted when minReads=1.','One compute thread per tool; browser memory limit is 2 GiB per WASM instance.','Consensus FASTQ qualities encode column agreement, not Phred quality.','CD-HIT (amino acid command) is retained as in the original pipeline.']};
     save('run.json',JSON.stringify(manifest,null,2));
     emit(`完了: ${entries.length} コンセンサス / ${representatives.length} 代表配列`);
-    return {files,manifest,samples,names,rows,entries,representatives,alignment:allAlignment};
+    return {files,manifest,samples,names,rows,entries,representatives};
   }
 }

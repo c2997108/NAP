@@ -94,7 +94,7 @@ async function finish(data,token,provenance) {
   if(xlsxUrl) URL.revokeObjectURL(xlsxUrl);
   xlsxUrl=URL.createObjectURL(result.files.get(CLUSTERED_WORKBOOK));
   $('#xlsx-download').href=xlsxUrl;$('#xlsx-download').hidden=false;
-  const alignments=[{id:'全代表配列',alignment:result.alignment},...result.entries.map(r=>({id:r.id,alignment:r.alignment}))];
+  const alignments=result.entries.map(({id,alignment})=>({id,alignment}));
   result.files.set('output-consensus-viewer.html',new Blob([viewerHtml(alignments)],{type:'text/html'}));
   $('#metrics').textContent=`${result.samples.length} サンプル　/　${result.manifest.consensuses} コンセンサス　/　${result.manifest.representatives} 代表配列`;
   $('#clustering-summary').textContent=clusteringSummary(result.manifest.abundanceClustering);

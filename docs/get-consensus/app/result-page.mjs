@@ -14,7 +14,7 @@ export function clusteringSummary(summary) {
 export function consensusResultPage(result, logText = '') {
   const { manifest, samples, rows } = result;
   const displayOptions = Object.fromEntries(Object.entries(manifest.options).map(([key, value]) => [key, fractionOptions.has(key) && Number.isFinite(value) ? percent.format(value) : value]));
-  const alignments = [{ id: '全代表配列', alignment: result.alignment }, ...result.entries.map(entry => ({ id: entry.id, alignment: entry.alignment }))];
+  const alignments = result.entries.map(({ id, alignment }) => ({ id, alignment }));
   const warnings = [...manifest.warnings, ...(rows.length ? [] : ['BLAST の閾値を満たすヒットがありません。コンセンサス配列は保存できます。'])];
   const body = `<section><h2>解析結果</h2><p id="metrics">${format(samples.length)} サンプル / ${format(manifest.consensuses)} コンセンサス / ${format(manifest.representatives)} 代表配列</p>${manifest.abundanceClustering?.applied ? `<p id="clustering-summary">${clusteringSummary(manifest.abundanceClustering)}</p>` : ''}<p id="warnings" class="warning">${escapeHtml(warnings.join('\n'))}</p>
     ${resultTable(['代表配列', '長さ', ...result.names, '合計'], rows.map(row => [row.id, format(row.seq.length), ...row.counts.map(format), format(row.total)]), 'counts')}</section>

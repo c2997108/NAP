@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
 import { createServer } from './serve.mjs';
 import { unzipSync,strFromU8 } from '../public/split-reads/vendor/fflate.mjs';
+import { parseFasta } from '../public/get-consensus/app/sequence.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const output=path.join(root,'test-results');await mkdir(path.join(output,'split-output'),{recursive:true});
@@ -35,6 +36,19 @@ async function checkAlignmentScroll(view) {
   assert.ok(await scroll.evaluate(element=>element.scrollLeft)>0);
 }
 
+async function checkClusterAlignmentOptions(view,archive) {
+  const alignmentIds=Object.keys(archive).flatMap(name=>{
+    const match=/^output-consensus-alignments\/(.+)\.fasta\.mafft$/.exec(name);
+    return match ? [match[1]] : [];
+  });
+  assert.ok(alignmentIds.length>0,'The ZIP includes the cluster alignments');
+  const choices=view.getByLabel('アラインメントを選択',{exact:true});
+  await choices.waitFor();
+  const labels=await choices.locator('option').allTextContents();
+  assert.deepEqual(labels.sort(),alignmentIds.sort());
+  assert.ok(!labels.includes('全代表配列'));
+}
+
 async function checkSavedPage(name,html,archive,kind) {
   const directory=path.join(output,'saved-pages',name);await mkdir(directory,{recursive:true});
   const file=path.join(directory,'results.html');await writeFile(file,html);
@@ -55,8 +69,9 @@ async function checkSavedPage(name,html,archive,kind) {
       assert.equal(await page.locator('#saved-options tr').filter({hasText:'1バッチのリード数'}).locator('td').last().textContent(),'2','Report retains run conditions after UI edits');
       assert.equal(await page.locator('#saved-options tr').filter({hasText:'プライマー被覆率'}).locator('td').last().textContent(),'61%');
       assert.equal(await page.locator('#saved-options tr').filter({hasText:'バーコード被覆率'}).locator('td').last().textContent(),'91%');
-    } else {
+    } else if(kind==='consensus') {
       await page.waitForFunction(()=>document.querySelector('#alignment canvas')?.width>0);
+      await checkClusterAlignmentOptions(page,archive);
       assert.equal(await page.locator('#counts tbody tr').count(),2);
       for(const [label,value] of [['初回クラスタリングの同一率','96.5%'],['2回目クラスタリングの同一率','98%'],['全サンプル統合の同一率','99%'],['BLAST 最小同一率','70%']]) {
         assert.equal(await page.locator('#saved-options tr').filter({hasText:label}).locator('td').last().textContent(),value);
@@ -67,6 +82,9 @@ async function checkSavedPage(name,html,archive,kind) {
       await page.getByLabel('塩基の表示サイズ').evaluate(element=>{element.value='20';element.dispatchEvent(new Event('input'));});
       assert.equal(await page.getByLabel('塩基の表示サイズ').inputValue(),'20');
       await checkAlignmentScroll(page);
+    } else {
+      await page.locator('#viewer canvas').waitFor();
+      await checkClusterAlignmentOptions(page,archive);
     }
     const links=await page.locator('a[download]').evaluateAll(elements=>elements.map(element=>decodeURIComponent(element.getAttribute('href').replace(/^\.\//,''))));
     if(kind==='split') {
@@ -353,7 +371,12 @@ try {
   assert.equal(strFromU8(archive['all.cnt.seq.qual.clust.txt']),await readFile(txtPath,'utf8'));
   assert.ok(archive['all.cnt.seq.qual.txt']);
   assert.ok(archive['output-consensus.fasta']);assert.ok(archive['all.cnt.seq.qual.clust.xlsx']);assert.ok(archive['output-consensus-viewer.html']);assert.ok(archive['get-consensus-results.html']);
+  assert.ok(archive['output-all-clusters.max.uc.fasta'],'The unaligned representatives remain available');
+  assert.deepEqual(parseFasta(strFromU8(archive['output-all-clusters.max.uc.fasta'])).map(row=>row.seq).sort(),expected.samples.map(sample=>sample.sequence).sort());
+  assert.ok(!Object.hasOwn(archive,'output-all-clusters.max.uc.fasta.mafft'));
+  await checkClusterAlignmentOptions(consensus,archive);
   await checkSavedPage('get-consensus',strFromU8(archive['get-consensus-results.html']),archive,'consensus');
+  await checkSavedPage('get-consensus-viewer',strFromU8(archive['output-consensus-viewer.html']),archive,'viewer');
   console.log('PASS consensus ZIP excludes intermediate outputs; saved HTML has offline counts, run options, and alignment controls');
   const manifest=JSON.parse(strFromU8(archive['run.json']));assert.equal(manifest.nap.selectedFiles.length,2);
   for(const [name,defaultPercent,,fraction] of consensusRates) {

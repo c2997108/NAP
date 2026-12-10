@@ -20,7 +20,10 @@ test('consensus progress weights completed work in each sample and waits for glo
   for (const job of jobs) progress.update(job.name, 'analysed', 1);
   close(progress.snapshot().fraction, .8);
   assert.ok(progress.snapshot().files.every(file => file.fraction < 1));
-  progress.setGlobal('代表配列のアラインメント', .5); close(progress.snapshot().fraction, .84);
+  progress.setGlobal('BLASTデータベース生成', .5);
+  snapshot = progress.snapshot();
+  close(snapshot.fraction, .84);
+  assert.equal(snapshot.phase, 'BLASTデータベース生成');
   progress.setGlobal('BLAST集計', 1); close(progress.snapshot().fraction, .88);
   progress.update('A', 'blast', 2 / 6, '2/6 reads 処理済み', { processedReads: 2 });
   snapshot = progress.snapshot(); close(snapshot.fraction, .88 + .09 / 12);
