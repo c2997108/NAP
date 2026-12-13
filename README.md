@@ -98,7 +98,9 @@ Excelでは `lca` の直後に `lca.*`、`top.taxpath` の直後に `top.taxpath
 
 ## 起動
 
-Node.js 20 以降と Chrome / Edge を使用します。ビルド済み WASM を同梱しているため、解析時に Docker、WSL、Python、Java は不要です。
+Node.js 20 以降と WebAssembly SIMD 対応の Chrome / Edge を使用します。ビルド済み WASM を同梱しているため、解析時に Docker、WSL、Python、Java は不要です。
+
+split-reads、get-consensus、rRNA annotationは共通の `blastn` と `makeblastdb` を使用します。NCBI BLAST+ 2.16.0+ を Emscripten 3.1.64 でビルドし、SIMD・最適化レベル3・リンク時最適化（`-msimd128 -O3 -flto`）を有効にしています。[再ビルド手順](sources/README.md)に使用したパッチを記載しています。
 
 ```powershell
 cd "NAP (Nanopore Amplicon Pipeline)"
@@ -301,6 +303,8 @@ get-consensusの同時処理数はCPU数・ファイル数・推定メモリー�
 
 解析済みサンプルの全リードは、サンプルWorkerの終了時に解放します。BLAST集計では元のFASTQを再読み込みし、実行枠が空くと同じFASTQの別バッチも並列に検索します。検索に使う配列の保持は少数のバッチに制限します。各バッチが終わるたびにヒット数を集計して生のBLAST出力を破棄し、バッチごとの集計値をFASTQの入力順に加算します。重複ID検査用のID集合は保持し、gzip入力はこの段階で再び展開します。実際の最大同時BLASTバッチ数は `run.json` の `concurrency.blastBatchPeak` に記録します。ツールの標準出力は固定サイズのバイト配列で受け取り、大きなSAMやpileupをJavaScriptの数値配列に溜めません。
 
+get-consensusのBLAST集計では、内部出力を `qseqid sseqid slen pident bitscore` の5列に限定します。最高ビットスコアのヒットに一致率とスコアの下限を適用し、残った候補のうち代表配列の全長（`slen`）が最短のものに均等に割り当てます。集計表・Excelの列構成は変わりません。split-readsとrRNA annotationは従来のBLAST標準12列を使用します。
+
 ハプロタイプ判定用のリード名付きpileupは、判定に使う変異位置だけを `samtools mpileup -l` で出力します。BAMは順に走査し、深度上限8000・フラグ・品質フィルターは保持します。変異判定用のpileupは変異を抽出した時点で、BAMとインデックス、ハプロタイプ判定用のSAMとpileupは判定が終わった時点で解放できるようにします。BLASTのサンプル別カウントは全体の集計表にまとめます。
 
 各MAFFT呼び出しは通常、1つのWorkerで全段階を実行します。メモリー確保に失敗した場合は、各段階を個別のWorkerで実行・終了してから次へ進む方法で再試行し、そのサンプル内では以後もこの方法を使用します。BLAST集計は、確保に失敗したバッチだけを半分に分け、成功したリードを重複計上せずに再試行します。縮小したバッチサイズはそのサンプルの残りの検索にも適用します。MAFFTの `Allocation error` / `Cannot allocate ...` などのネイティブ側の診断もメモリー不足として扱います。これらの復旧は `run.json` の警告に記録します。
@@ -402,7 +406,7 @@ NAP (Nanopore Amplicon Pipeline)/
 │   │   └── sources/                 # WASM の対応ソースアーカイブ
 │   ├── annotation/                  # BLASTによる分類・LCAと集計
 │   │   └── names/                   # 和名・大分類の付与とExcel出力
-│   ├── shared/wasm/                 # 両アプリ共通の NCBI BLAST
+│   ├── shared/wasm/                 # 3ステップ共通の NCBI BLAST
 │   └── examples/                    # 合成入力のみ
 ├── docs/                            # GitHub Pages公開一式と参考資料
 │   ├── index.html, .nojekyll

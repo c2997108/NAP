@@ -1,15 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ConsensusPipeline, validateOptions } from '../public/get-consensus/app/pipeline.mjs';
+import { blastCounts, ConsensusPipeline, validateOptions } from '../public/get-consensus/app/pipeline.mjs';
 
 const options=validateOptions({batchSize:1});
 const input=new File([Array.from({length:5},(_,index)=>`@r${index}\nACGT\n+\nIIII\n`).join('')],'sample.fq');
 const job=file=>({file,name:'sample',sample:{reads:5,assigned:0},dbFiles:{}});
-const mockHit=(query,ref)=>`${query}\t${ref}\t4\t4\t100\t4\t0\t0\t1\t4\t1\t4\t0\t250\t0\t${ref}\n`;
+const mockHit=(query,ref)=>`${query}\t${ref}\t4\t100\t250\n`;
+
+test('five-column BLAST preserves the best score, identity filter and shortest subject tie rule',()=>{
+  const hits=[
+    'q1\tlong\t210\t100\t250',
+    'q1\ta\t170\t90.000\t250',
+    'q1\tb\t170\t99.500\t250',
+    'q1\tbelow\t165\t89.999\t250',
+    'q2\tlow\t170\t100\t199',
+    'q3\tsecond\t170\t100\t230',
+    'q3\tbest\t170\t89\t240',
+    'q4\tb\t170\t90\t200',
+  ].join('\n');
+  const {assigned,counts}=blastCounts(hits);
+  assert.equal(assigned,2);
+  assert.deepEqual([...counts],[['a',.5],['b',1.5]]);
+  assert.equal(blastCounts('').assigned,0);
+  assert.throws(()=>blastCounts('q1\ta\t170\t99'),/5列/);
+  assert.throws(()=>blastCounts('q1\ta\t170\t99\t250\t0'),/5列/);
+});
 
 test('BLAST refills free slots and applies fractional counts in input order without retaining intermediate output',{timeout:5000},async()=>{
   const client=({before=()=>{},after=()=>{}}={})=>({async run(tool,args,{files}) {
     assert.equal(tool,'blastn');
+    assert.equal(args[args.indexOf('-outfmt')+1],'6 qseqid sseqid slen pident bitscore');
     const id=/^>(\S+)/.exec(files['query.fa'])[1];
     await before(id);
     const refs=id==='r0' ? ['a'] : id==='r4' ? [] : ['a','b','c'];

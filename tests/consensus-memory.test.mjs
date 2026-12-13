@@ -160,7 +160,7 @@ test('BLAST allocation failures split only failed batches, preserve counts/order
     // Test full stderr classification even if the diagnostic is outside the UI excerpt.
     if(ids.length>2) return { exitCode:1, stderr:'Cannot allocate memory\n'+'x'.repeat(5000), stdout:'', files:{} };
     successful.push(...ids);
-    return { exitCode:0, stderr:'', files:{}, stdout:ids.map(id=>`${id}\tref\t4\t4\t100\t4\t0\t0\t1\t4\t1\t4\t0\t250\t0\tref\n`).join('') };
+    return { exitCode:0, stderr:'', files:{}, stdout:ids.map(id=>`${id}\tref\t4\t100\t250\n`).join('') };
   } };
   const sample={reads:10,assigned:0}, pipeline=new ConsensusPipeline({tools});
   const result=await pipeline.searchSample({file,name:'S',sample,dbFiles:{}},validateOptions({batchSize:6}));

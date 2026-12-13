@@ -60,6 +60,7 @@ async function check(file,expected) {
 const sharedDirectory=path.join(root,'public/shared/wasm');
 const shared=await readJson('public/shared/wasm/manifest.json');
 assert.equal(shared.blastVersion,'2.16.0+');assert.equal(shared.emscriptenVersion,'3.1.64');
+await check(path.resolve(sharedDirectory,shared.build.patch.path),shared.build.patch);
 for(const [name,expected] of Object.entries(shared.files))await check(path.join(sharedDirectory,name),expected);
 const consensusDirectory=path.join(root,'public/get-consensus/wasm');
 const consensus=await readJson('public/get-consensus/wasm/manifest.json');

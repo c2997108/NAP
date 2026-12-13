@@ -1,0 +1,44 @@
+--- a/scripts/blast/build-wasm.sh
++++ b/scripts/blast/build-wasm.sh
+@@ -59,5 +59,5 @@
+ if [[ ! -f "$cache/sqlite-amalgamation-3460000/libsqlite3.a" ]]; then
+   python3 -m zipfile -e "$cache/sqlite.zip" "$cache"
+-  emcc -O2 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -c "$cache/sqlite-amalgamation-3460000/sqlite3.c" -o "$cache/sqlite3.o"
++  emcc -O3 -msimd128 -flto -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -c "$cache/sqlite-amalgamation-3460000/sqlite3.c" -o "$cache/sqlite3.o"
+   emar cr "$cache/sqlite-amalgamation-3460000/libsqlite3.a" "$cache/sqlite3.o"
+ fi
+@@ -66,6 +66,7 @@
+   WEBBLASTN_BUILD_DIR="$cache" bash "$repo/scripts/blast/configure-wasm.sh" > "$cache/configure.log" 2>&1 || { tail -60 "$cache/configure.log"; exit 1; }
+ fi
++export EMCC_CFLAGS='-O3 -msimd128 -flto'
+ python3 "$repo/scripts/blast/prepare-build.py" "$source_root"
+-python3 "$repo/scripts/blast/generate-sources.py" "$source_root" "$cache/datatool/datatool.Ubuntu64/bin/datatool" > "$cache/generate.log" 2>&1 || { tail -60 "$cache/generate.log"; exit 1; }
++python3 "$repo/scripts/blast/generate-sources.py" "$source_root" "${NAP_DATATOOL:-$cache/datatool/datatool.Ubuntu64/bin/datatool}" > "$cache/generate.log" 2>&1 || { tail -60 "$cache/generate.log"; exit 1; }
+ python3 "$repo/scripts/blast/build-targets.py" "$source_root" > "$cache/build.log" 2>&1 || { tail -80 "$cache/build.log"; exit 1; }
+
+@@ -75,4 +76,4 @@
+   cp "$source_root/wasm/build/$directory/$command.wasm" "$repo/public/wasm/"
+ done
+-python3 "$repo/scripts/package.py"
++# NAP packages these tools separately from the other consensus binaries.
+ echo "Built NCBI BLAST+ $version → $repo/public/wasm"
+--- a/scripts/blast/prepare-build.py
++++ b/scripts/blast/prepare-build.py
+@@ -47,5 +47,5 @@
+     original = content = file.read_text()
+     for old, new in changes:
+-        if new not in content:
++        if new not in content or old not in new:
+             content = content.replace(old, new)
+     if original != content:
+--- a/scripts/blast/build-targets.py
++++ b/scripts/blast/build-targets.py
+@@ -50,3 +50,7 @@
+ for directory, app in apps:
+     # Supply the .mjs suffix at link time so Emscripten emits an ES module.
+-    subprocess.run(command(directory, app, 'app') + [f'XAPP={app}.mjs', 'all'], cwd=build / directory, check=True)
++    env = os.environ.copy()
++    if app == 'makeblastdb':
++        # Resolve these libc bitcode members before wasm-ld runs LTO.
++        env['EMCC_CFLAGS'] += ' -Wl,--undefined=htons,--undefined=ntohs'
++    subprocess.run(command(directory, app, 'app') + [f'XAPP={app}.mjs', 'all'], cwd=build / directory, env=env, check=True)

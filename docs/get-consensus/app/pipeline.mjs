@@ -32,12 +32,14 @@ export function validateOptions(options={}) {
 const textEncoder=new TextEncoder(),textDecoder=new TextDecoder('utf-8',{ignoreBOM:true});
 const copyText=text=>textDecoder.decode(textEncoder.encode(text));
 
+// Only the assignment step uses this format. Ties use the full subject length (slen).
+const countOutfmt='6 qseqid sseqid slen pident bitscore';
 export function blastCounts(text,{blastIdentity=.9,minBitscore=200}={}) {
   const queries=new Map(),counts=new Map();
   for(const line of text.trim().split('\n')) {
     if(!line) continue;
-    const f=line.split('\t'); if(f.length<14) throw new Error('BLAST 出力が不正です。');
-    const bit=Number(f[13]),row={subject:f[1],length:Number(f[3]),identity:Number(f[4]),bit};
+    const f=line.split('\t'); if(f.length!==5) throw new Error('BLAST の集計用出力は5列必要です。');
+    const bit=Number(f[4]),row={subject:f[1],length:Number(f[2]),identity:Number(f[3]),bit};
     if(!queries.has(f[0])) queries.set(f[0],{bit,rows:[row]});
     else {const q=queries.get(f[0]); if(bit>q.bit) {q.bit=bit;q.rows=[row];} else if(bit===q.bit) q.rows.push(row);}
   }
@@ -245,7 +247,7 @@ export class ConsensusPipeline {
         onProgress({message:`${name}: BLAST ${offset+1}〜${offset+reads.length} / ${sample.reads} reads`});
         let result;
         try {
-          result=await run('blastn',['-db','db','-query','query.fa','-num_threads','1','-outfmt','6 qseqid sseqid qlen slen pident length mismatch gapopen qstart qend sstart send evalue bitscore staxids stitle'],{files:{...dbFiles,'query.fa':fasta(reads)}});
+          result=await run('blastn',['-db','db','-query','query.fa','-num_threads','1','-outfmt',countOutfmt],{files:{...dbFiles,'query.fa':fasta(reads)}});
         } catch(error) {
           batchSignal.throwIfAborted();
           if(!isMemoryAllocationError(error))throw error;
