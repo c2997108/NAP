@@ -13,7 +13,7 @@ const reads = Array.from({ length: 4001 }, (_, i) => ({ id: 'r' + i, seq: 'ACGT'
 
 test('minimap2 balances whole reads according to the input size and the shared limit', () => {
   for (const [n, limit, expected] of [
-    [1, 8, 1], [2000, 8, 1], [2001, 8, 2], [4001, 8, 3], [11285, 4, 4], [11285, 8, 6],
+    [1, 8, 1], [1400, 8, 1], [1401, 8, 2], [4001, 8, 3], [11285, 4, 4], [11285, 8, 8],
     [50000, 1, 1], [50000, 12, 12],
   ]) {
     const ranges = mappingRanges(n, limit);

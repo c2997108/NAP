@@ -31,6 +31,7 @@ export function toolScope(tools, { label = '', signal, options, onProgress = () 
       alignmentSignal?.throwIfAborted();
       if (isolatedAtStart || !isMemoryAllocationError(error)) throw error;
       if (!isolatedMafft) {
+        tools.disableMafftReuse?.();
         const warning = 'メモリー不足: MAFFTの各段階のWorkerを終了してから次を実行する方法で再試行します。';
         alignmentWarnings.push(warning); emit(warning);
       }

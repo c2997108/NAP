@@ -5,6 +5,7 @@ import { callVariants } from './variants.mjs';
 import { haplotypes,phasePositions } from './haplotype.mjs';
 import { mapParallel } from './parallel.mjs';
 import { mapReads } from './mapping.mjs';
+import { BlastCache, BlastTotals, blastMatches, countOutfmt, BLAST_CACHE_BYTES } from './blast-assignments.mjs';
 import { SampleSlots } from './sample-slots.mjs';
 import { ConsensusProgress } from './progress.mjs';
 import { ConsensusSamples } from './sample-client.mjs';
@@ -33,31 +34,7 @@ export function validateOptions(options={}) {
 const textEncoder=new TextEncoder(),textDecoder=new TextDecoder('utf-8',{ignoreBOM:true});
 const copyText=text=>textDecoder.decode(textEncoder.encode(text));
 
-// Only the assignment step uses this format. Ties use the full subject length (slen).
-const countOutfmt='6 qseqid sseqid slen pident bitscore';
-export function blastCounts(text,{blastIdentity=.9,minBitscore=200}={}) {
-  const queries=new Map(),counts=new Map();
-  for(const line of text.trim().split('\n')) {
-    if(!line) continue;
-    const f=line.split('\t'); if(f.length!==5) throw new Error('BLAST の集計用出力は5列必要です。');
-    const bit=Number(f[4]),row={subject:f[1],length:Number(f[2]),identity:Number(f[3]),bit};
-    if(!queries.has(f[0])) queries.set(f[0],{bit,rows:[row]});
-    else {const q=queries.get(f[0]); if(bit>q.bit) {q.bit=bit;q.rows=[row];} else if(bit===q.bit) q.rows.push(row);}
-  }
-  let assigned=0;
-  for(const {rows} of queries.values()) {
-    const valid=rows.filter(r=>r.identity>=blastIdentity*100 && r.bit>=minBitscore); if(!valid.length) continue;
-    const shortest=Math.min(...valid.map(r=>r.length)),ties=valid.filter(r=>r.length===shortest);
-    for(const {subject} of ties) {
-      const previous=counts.get(subject);
-      // Copy new keys so a substring cannot keep the entire BLAST output live.
-      const key=previous===undefined ? copyText(subject) : subject;
-      counts.set(key,(previous??0)+1/ties.length);
-    }
-    assigned++;
-  }
-  return {counts,assigned};
-}
+export { blastCounts } from './blast-assignments.mjs';
 export class ConsensusPipeline {
   constructor({tools=new ConsensusTools(),sampleJobs=new ConsensusSamples(),onProgress=()=>{},environment=globalThis.navigator||{}}={}) {this.tools=tools;this.sampleJobs=sampleJobs;this.onProgress=onProgress;this.environment=environment;}
   async analyseSample({file,name},o,signal,onProgress=()=>{},{runAlignment:schedule,alignmentConcurrency=1}={}) {
@@ -83,7 +60,7 @@ export class ConsensusPipeline {
           completed++;
           step(stage,recordProgress(index,1),`${completed}/${groups.length} ${label}完了`,stage==='aligning' ? {completedClusters:completed} : {});
           return {result,warnings};
-        },{signal});
+        },{signal}).finally(()=>this.tools.releaseMafftWorkers?.());
       };
       let ties=0;
       step('reading',0,'FASTQを読み込み');
@@ -210,39 +187,42 @@ export class ConsensusPipeline {
 
       return {local:{files:local.files,warnings:local.warnings},sample,entries,ties};
   }
-  async searchSample({file,name,sample,dbFiles},o,signal,onProgress=()=>{},{runBatch,batchConcurrency=1}={}) {
+  async searchSample({file,name,sample,dbFiles},o,signal,onProgress=()=>{},{runBatch,batchConcurrency=1,cacheBytes=BLAST_CACHE_BYTES}={}) {
     signal?.throwIfAborted();
     const controller=new AbortController(), workSignal=controller.signal;
     const abort=()=>controller.abort(signal.reason);
     const scope=batchSignal=>toolScope(this.tools,{label:name,signal:batchSignal,options:o,onProgress,onCommand:()=>onProgress({command:true})});
-    const {files,warnings}=scope(workSignal),counts=new Map();
-    const finished=new Map();
+    const {files,warnings}=scope(workSignal),totals=new BlastTotals(o.batchSize);
+    const finished=new Map(),cache=new BlastCache(cacheBytes);
     const limit=runBatch ? Math.max(1,Math.min(batchConcurrency,Math.ceil(sample.reads/o.batchSize))) : 1;
-    let completed=0,committed=0,batchLimit=o.batchSize,exhausted=false;
+    let batchLimit=o.batchSize,exhausted=false;
+    // Bound the reorder buffer even when a slow first query is followed by
+    // many all-cache-hit batches. Wait outside the shared sample slots.
+    const waiting=new Set();
+    const wake=()=>{for(const resolve of waiting) resolve();waiting.clear();};
 
     const commit=()=>{
-      // Add each search's counts in input order to preserve fractional totals,
-      // including batches that were split and retried.
-      while(finished.has(committed)) {
-        const result=finished.get(committed);
-        finished.delete(committed);committed+=result.length;
+      while(finished.has(totals.processed)) {
+        const result=finished.get(totals.processed);
+        finished.delete(totals.processed);
         warnings.push(...result.warnings);
-        for(const assignment of result.assignments) {
-          sample.assigned+=assignment.assigned;
-          for(const [id,count] of assignment.counts)counts.set(id,(counts.get(id)||0)+count);
-        }
+        // A duplicate can only depend on this batch or an earlier batch.
+        for(const entry of result.order) totals.add(entry.targets);
+        const completed=totals.processed;
+        onProgress({step:{stage:'blast',fraction:completed/sample.reads,detail:`${completed}/${sample.reads} reads 処理済み`,extra:{processedReads:completed}},message:`${name}: BLAST ${completed}/${sample.reads} reads 完了`});
       }
+      if(finished.size<2*limit)wake();
     };
 
     const batches=(async function*(){
-      let records=[],start=0;
+      let records=[],order=[],start=0;
       for await(const record of streamFastq(file,{signal:workSignal})) {
-        records.push(record);
-        if(records.length<batchLimit)continue;
-        yield {records,start};
-        start+=records.length;records=[];
+        order.push(cache.claim(record,records));
+        if(records.length<batchLimit && order.length<Math.min(4096,4*batchLimit))continue;
+        yield {records,order,start};
+        start+=order.length;records=[];order=[];
       }
-      if(records.length)yield {records,start};
+      if(order.length)yield {records,order,start};
     })();
 
     // Reserve a shared permit before advancing the one reader. Async iterator
@@ -252,40 +232,40 @@ export class ConsensusPipeline {
       if(exhausted)return null;
       const {value,done}=await batches.next();
       if(done){exhausted=true;return null;}
-      const {records,start}=value;
-      const {run,warn,warnings}=scope(batchSignal),assignments=[];
-      const search=async (reads,offset)=>{
-        onProgress({message:`${name}: BLAST ${offset+1}〜${offset+reads.length} / ${sample.reads} reads`});
-        let result;
+      const {records,order,start}=value;
+      const {run,warn,warnings}=scope(batchSignal);
+      onProgress({message:`${name}: BLAST ${start+1}〜${start+order.length} / ${sample.reads} reads（検索 ${records.length} 件）`});
+      const search=async reads=>{
         try {
-          result=await run('blastn',['-db','db','-query','query.fa','-num_threads','1','-outfmt',countOutfmt],{files:{...dbFiles,'query.fa':fasta(reads)}});
+          const result=await run('blastn',['-db','db','-query','query.fa','-num_threads','1','-outfmt',countOutfmt],{files:{...dbFiles,'query.fa':fasta(reads)}});
+          batchSignal.throwIfAborted();
+          cache.complete(reads,blastMatches(result.stdout,o));
         } catch(error) {
           batchSignal.throwIfAborted();
           if(!isMemoryAllocationError(error))throw error;
+          cache.disable();
           onProgress({blastMemoryPressure:true});
           if(reads.length===1)throw error;
           const half=Math.ceil(reads.length/2);batchLimit=Math.min(batchLimit,half);
           warn(`メモリー不足: BLASTの${reads.length}リードを${half}リード以下に分けて再試行します。`);
-          await search(reads.slice(0,half),offset);
-          await search(reads.slice(half),offset+half);
-          return;
+          await search(reads.slice(0,half));
+          await search(reads.slice(half));
         }
-        batchSignal.throwIfAborted();
-        assignments.push(blastCounts(result.stdout,o));
-        completed+=reads.length;
-        onProgress({step:{stage:'blast',fraction:completed/sample.reads,detail:`${completed}/${sample.reads} reads 処理済み`,extra:{processedReads:completed}},message:`${name}: BLAST ${completed}/${sample.reads} reads 完了`});
       };
       // A peer can lower the read limit while this lane reads its next batch.
       for(let offset=0;offset<records.length;) {
         const end=Math.min(records.length,offset+batchLimit);
-        await search(offset===0 && end===records.length ? records : records.slice(offset,end),start+offset);
+        await search(offset===0 && end===records.length ? records : records.slice(offset,end));
         offset=end;
       }
-      return {start,length:records.length,assignments,warnings};
+      return {start,order,warnings};
     };
     const runLane=async()=>{
       try {
         while(!exhausted) {
+          workSignal.throwIfAborted();
+          if(finished.size>=2*limit)await new Promise(resolve=>waiting.add(resolve));
+          workSignal.throwIfAborted();
           const result=await (runBatch ? runBatch(work,workSignal) : work());
           workSignal.throwIfAborted();
           if(!result)return;
@@ -296,19 +276,25 @@ export class ConsensusPipeline {
     };
 
     signal?.addEventListener('abort',abort,{once:true});
+    workSignal.addEventListener('abort',wake,{once:true});
     try {
       onProgress({step:{stage:'blast',fraction:0,detail:'BLAST用にFASTQを再読込',extra:{processedReads:0}},message:`${name}: BLAST用にFASTQを再読込`});
       await Promise.all(Array.from({length:limit},runLane));
       workSignal.throwIfAborted();
-      if(committed!==sample.reads)throw Error(`${file.name}: 再読込時のリード数が変化しました。`);
+      if(totals.processed!==sample.reads)throw Error(`${file.name}: 再読込時のリード数が変化しました。`);
+      totals.flush();
+      sample.assigned=totals.assigned;
+      sample.blastReused=cache.reused;
     } catch(error) {
       controller.abort(error);
       throw workSignal.reason;
     } finally {
+      cache.clear();finished.clear();
+      workSignal.removeEventListener('abort',wake);
       await batches.return();
       signal?.removeEventListener('abort',abort);
     }
-    return {local:{files,warnings},sample,counts};
+    return {local:{files,warnings},sample,counts:totals.counts};
   }
   async run(inputFiles,options={},signal,{retainedBytes=0}={}) {
     const o=validateOptions(options),samples=[],entries=[];
@@ -426,7 +412,7 @@ export class ConsensusPipeline {
       const referenceBytes=Object.values(dbFiles).reduce((total,bytes)=>total+bytes.byteLength,0);
       const totalBatches=samples.reduce((total,sample)=>total+Math.ceil(sample.reads/o.batchSize),0);
       const largestBatchBases=samples.reduce((max,sample)=>Math.max(max,(sample.maxReadLength||0)*Math.min(sample.reads,o.batchSize)),0);
-      const blastPlan=reserveOutputs(resultBytes(files),{readsInMemory:false,referenceBytes,jobs:totalBatches,workingBytes:largestBatchBases*24});
+      const blastPlan=reserveOutputs(resultBytes(files),{readsInMemory:false,referenceBytes,jobs:totalBatches,workingBytes:largestBatchBases*24+BLAST_CACHE_BYTES});
       concurrency.blastMemory=blastPlan;
       blastBatchLimit=budget.memoryRetries ? Math.min(blastPlan.limit,budget.limit) : blastPlan.limit;
       concurrency.blastBatchLimit=blastBatchLimit;

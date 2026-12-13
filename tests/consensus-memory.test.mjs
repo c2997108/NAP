@@ -153,7 +153,7 @@ test('MAFFT keeps the fast path until allocation fails, then retains disposable 
 });
 
 test('BLAST allocation failures split only failed batches, preserve counts/order and bound single-read retries', async () => {
-  const file = input(Array.from({length:10}, (_,i)=>`@r${i}\nACGT\n+\nIIII\n`).join(''));
+  const file = input(Array.from({length:10}, (_,i)=>`@r${i}\nAC${'ACGT'[i>>2]}${'ACGT'[i%4]}\n+\nIIII\n`).join(''));
   const successful=[], attempted=[], tools = { run: async (tool,args,{files}) => {
     assert.equal(tool,'blastn');
     const ids = [...files['query.fa'].matchAll(/^>(.*)$/gm)].map(m=>m[1]); attempted.push(ids);

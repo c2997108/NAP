@@ -244,8 +244,12 @@ try {
         seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
         return bases[seed>>>30];
       }).join('');
-      const suffix=`\n${sequence}\n+\n${'I'.repeat(length)}\n`;
-      const reads=Array.from({length:sample ? batchSize : 8*batchSize},(_,read)=>`@blast${sample}_${read}${suffix}`);
+      // Keep all queries distinct so the native overlap test still exercises eight batches.
+      const suffix=`${sequence.slice(6)}\n+\n${'I'.repeat(length)}\n`;
+      const reads=Array.from({length:sample ? batchSize : 8*batchSize},(_,read)=>{
+        const prefix=Array.from({length:6},(_,i)=>bases[(read>>(2*i))&3]).join('');
+        return `@blast${sample}_${read}\n${prefix}${suffix}`;
+      });
       return new File(reads,`blast-${sample}.fq`);
     });
     const plan=fileParallelPlan({parallelMode:'manual',parallelCount:parallelSamples},files,{jobs:Infinity});

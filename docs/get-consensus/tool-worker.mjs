@@ -113,7 +113,9 @@ export async function callTool(tool, args, { files = {}, stdin = '', outputs = n
     }
   }
 }
+let mafftJobs = 0;
 self.onmessage = async ({ data }) => {
+  let keepAlive = false;
   try {
     const { tool, args, ...options } = data;
     const result = tool === 'mafft'
@@ -121,8 +123,12 @@ self.onmessage = async ({ data }) => {
         (command, argv, files) => callTool(command, argv, { ...files, wasmModule: options.mafftModules?.[command] }),
         (command, detail) => self.postMessage({ progress: detail || command }))
       : await callTool(tool, args, options);
-    self.postMessage({ result }, byteTransfers(Object.values(result.files)));
+    // A regular result tells the page's worker host to forget this worker.
+    // Only successful intermediate replies leave it available for another job.
+    const reuse = tool === 'mafft' && data.reusable && !result.exitCode && ++mafftJobs < 4;
+    self.postMessage(reuse ? { mafftResult: result } : { result }, byteTransfers(Object.values(result.files)));
+    keepAlive = reuse;
   } catch (error) { self.postMessage({ error: error.stack || error.message || String(error), ...(isMemoryAllocationError(error) ? { code: 'WASM_MEMORY' } : {}) }); }
-  finally { self.close(); }
+  finally { if (!keepAlive) self.close(); }
 };
 import '../shared/worker-host.mjs';

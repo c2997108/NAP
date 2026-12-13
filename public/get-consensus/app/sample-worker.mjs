@@ -31,7 +31,9 @@ self.onmessage = async ({ data }) => {
     return;
   }
   try {
-    const pipeline = new ConsensusPipeline({ tools: new ConsensusTools({ compiledModules: true }) });
+    const pipeline = new ConsensusPipeline({ tools: new ConsensusTools({
+      compiledModules: true, reuseMafft: data.kind === 'analysis',
+    }) });
     const progress = value => self.postMessage({ progress: value });
     const schedule = data.scheduledWork ? runWithSlot : undefined;
     const result = data.kind === 'analysis'

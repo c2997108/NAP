@@ -57,7 +57,19 @@ try {
       release(){if(!this.disposed){this.disposed=true;active--;this.removeEventListener('message',this.complete);}}
       terminate(){this.release();super.terminate();}
     };
-    const scope = toolScope(cached, {options:{adjustDirection:false}});
+    // First exercise the real pooled path with the failure switch off.
+    audit[0] = 1;
+    const pooled = new ConsensusTools({compiledModules:true, reuseMafft:true});
+    const scope = toolScope(pooled, {options:{adjustDirection:false}});
+    for (let i=1; i<=5; i++) {
+      const changed = records.map(r=>({...r,id:r.id+i}));
+      const expected = fast.stdout.replace(/^>(\w+)$/gm,(_,id)=>'>'+id+i);
+      if (await scope.align(changed) !== expected) throw Error('State leaked between MAFFT alignments');
+      if (active !== (i===4 ? 0 : 1)) throw Error('MAFFT worker was not retired after its fourth job');
+    }
+    // Allocation failure on the borrowed worker must drain the pool and
+    // complete using isolated stages, with no live worker after the retry.
+    audit[0] = 0;
     const recovered = await scope.align(records);
     if (recovered !== fast.stdout || scope.warnings.length !== 1 || audit[0] !== 1 || active !== 0 || peak !== 1) throw Error('Allocation fallback failed or retained a stage worker');
     globalThis.Worker=NativeWorker;
@@ -93,13 +105,15 @@ try {
     const dbFiles=Object.fromEntries(Object.entries(db.files).filter(([name])=>name.startsWith('db.')));
     const file=new File([Array.from({length:12},(_,i)=>`@r${i}\n${sequences[i%2]}\n+\n${'I'.repeat(sequences[i%2].length)}\n`).join('')],'reads.fq');
     const optionsBlast=validateOptions({batchSize:12}),job=()=>({file,name:'S',sample:{reads:12,assigned:0},dbFiles});
-    const baseline=await new ConsensusPipeline({tools}).searchSample(job(),optionsBlast);
+    const baseline=await new ConsensusPipeline({tools}).searchSample(job(),optionsBlast,undefined,undefined,{cacheBytes:0});
+    const reused=await new ConsensusPipeline({tools}).searchSample(job(),optionsBlast);
+    if(reused.sample.blastReused!==10 || baseline.sample.blastReused!==0)throw Error('BLAST query reuse count mismatch');
     const limitedTools={run:(tool,args,settings)=>{
       if(tool==='blastn' && [...settings.files['query.fa'].matchAll(/^>/gm)].length>3)throw Error('BLAST ran out of memory');
       return tools.run(tool,args,settings);
     }};
-    const recoveredBlast=await new ConsensusPipeline({tools:limitedTools}).searchSample(job(),optionsBlast);
-    for(const result of [baseline,recoveredBlast]) {
+    const recoveredBlast=await new ConsensusPipeline({tools:limitedTools}).searchSample(job(),optionsBlast,undefined,undefined,{cacheBytes:0});
+    for(const result of [baseline,reused,recoveredBlast]) {
       if(result.local.files.size)throw Error('A BLAST intermediate output file was retained');
       if(result.counts.size!==2 || result.counts.get('ref0')!==6 || result.counts.get('ref1')!==6 || result.sample.assigned!==12)throw Error('BLAST assignments differ from the fixture counts');
     }
@@ -108,7 +122,7 @@ try {
   });
   assert.ok(report.pileup.filteredBytes < report.pileup.fullBytes / 100);
   await writeFile(new URL('consensus-recovery-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),browser:browser.version(),...report},null,2)+'\n');
-  console.log('PASS real MAFFT allocation recovery preserves alignment and releases each stage worker');
+  console.log('PASS real MAFFT worker reuse, four-job retirement, allocation recovery and stage cleanup');
   console.log('PASS concurrent MAFFT reuses one compilation per stage and minimap2 matches serial SAM byte for byte');
   console.log(`PASS real samtools restricted pileup preserves reads/depth/haplotypes (${report.pileup.fullBytes} -> ${report.pileup.filteredBytes} bytes)`);
   console.log('PASS real BLAST allocation recovery preserves fixture counts after splitting failed batches without retaining intermediate files');

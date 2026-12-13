@@ -3,7 +3,7 @@ import { fastq } from './sequence.mjs';
 
 // Each job starts a fresh WASM instance and indexes the same references.
 // Avoid paying that cost for tiny inputs; never split an individual read.
-const targetReads = 2000;
+const targetReads = 1400;
 export function mappingRanges(readCount, limit) {
   const count = Math.min(limit, Math.ceil(readCount / targetReads));
   return Array.from({ length: count }, (_, i) => ({

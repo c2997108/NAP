@@ -18,7 +18,7 @@ globalThis.Worker=class extends NativeWorker{
   terminate(){this.removeEventListener('message',this.complete);this.finishAudit();return super.terminate();}
 };
 const reportMessage=self.postMessage.bind(self);
-self.postMessage=(data,...args)=>{if(data.result||data.error){Atomics.add(globalThis.__napTestAudit,import.meta.url.endsWith('tool-worker.mjs')?2:import.meta.url.endsWith('sample-worker.mjs')?3:4,1);Atomics.add(globalThis.__napTestAudit,5,children.size);}return reportMessage(data,...args);};\n`;
+self.postMessage=(data,...args)=>{if(data.result||data.mafftResult||data.error){Atomics.add(globalThis.__napTestAudit,import.meta.url.endsWith('tool-worker.mjs')?2:import.meta.url.endsWith('sample-worker.mjs')?3:4,1);Atomics.add(globalThis.__napTestAudit,5,children.size);}return reportMessage(data,...args);};\n`;
 const workerSources = new Map(await Promise.all(['app/pipeline-worker.mjs', 'app/sample-worker.mjs', 'tool-worker.mjs'].map(async name => {
   const pathname = '/get-consensus/' + name;
   return [pathname, audit + await readFile(new URL('../public' + pathname, import.meta.url), 'utf8')];

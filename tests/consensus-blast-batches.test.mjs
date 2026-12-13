@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { blastCounts, ConsensusPipeline, validateOptions } from '../public/get-consensus/app/pipeline.mjs';
+import { BlastCache } from '../public/get-consensus/app/blast-assignments.mjs';
 
 const options=validateOptions({batchSize:1});
-const input=new File([Array.from({length:5},(_,index)=>`@r${index}\nACGT\n+\nIIII\n`).join('')],'sample.fq');
+const input=new File([['ACGT','ACGA','ACGC','ACGG','AGGT'].map((seq,index)=>`@r${index}\n${seq}\n+\nIIII\n`).join('')],'sample.fq');
 const job=file=>({file,name:'sample',sample:{reads:5,assigned:0},dbFiles:{}});
 const mockHit=(query,ref)=>`${query}\t${ref}\t4\t100\t250\n`;
 
@@ -79,4 +80,100 @@ test('cancelling parallel BLAST drains its native calls before rejecting',{timeo
     {batchConcurrency:2,runBatch:(work,signal)=>work(signal)}), {name:'AbortError'});
   assert.equal(starts,2);
   assert.equal(active,0);
+});
+
+const readsFile = sequences => new File(sequences.map((seq,i)=>
+  `@read${i} other header\n${seq}\n+\n${(i%2?'I':'#').repeat(seq.length)}\n`), 'repeat.fq');
+
+async function searchReads(sequences, tools, settings = {}, progress = () => {}) {
+  const file=readsFile(sequences);
+  return new ConsensusPipeline({tools}).searchSample({
+    file,name:'repeat',sample:{reads:sequences.length,assigned:0},dbFiles:{},
+  }, validateOptions({batchSize:2}), undefined, progress, settings);
+}
+
+test('BLAST reuses pending and completed hits, ties and misses with exact original addition order', {timeout:5000}, async()=>{
+  const seqs=['AAAA','CCCC','AAAA','GGGG','AAAA','TTTT','GGGG','CCCC','ACGT','AAAA','AAAA','AAAA'];
+  const winners={AAAA:['a','b','c'],CCCC:[],GGGG:['a'],TTTT:['b','b','d'],ACGT:['c','a']};
+  const started=[],progress=[];
+  let release;
+  const first=new Promise(resolve=>{release=resolve;});
+  function client(delayed) {
+    return {async run(tool,args,{files}){
+      const queries=[...files['query.fa'].matchAll(/^>(\S+)\n(\w+)/gm)];
+      const keys=queries.map(m=>m[2]);
+      if(delayed) {
+        started.push(...keys);
+        if(keys.includes('AAAA'))await first;
+        if(keys.includes('GGGG'))release();
+      }
+      return {exitCode:0,stdout:queries.flatMap(([,id,seq])=>winners[seq].map(s=>mockHit(id,s))).join('')};
+    }};
+  }
+  const baseline=await searchReads(seqs,client(false),{cacheBytes:0});
+  const parallel=await searchReads(seqs,client(true),{batchConcurrency:2,runBatch:(work,signal)=>work(signal)},
+    p=>{if(p.step)progress.push(p.step.extra.processedReads);});
+  assert.deepEqual(started,[...new Set(seqs)]);
+  assert.deepEqual([...parallel.counts],[...baseline.counts]);
+  assert.equal(parallel.sample.assigned,10);
+  assert.equal(parallel.sample.blastReused,7);
+  assert.equal(baseline.sample.blastReused,0);
+  assert.equal(progress.at(-1),seqs.length);
+  assert.deepEqual(progress,[...new Set(progress)].sort((a,b)=>a-b));
+  const tiny=await searchReads(seqs,client(false),{cacheBytes:280});
+  assert.deepEqual([...tiny.counts],[...baseline.counts]);
+  assert.equal(tiny.sample.assigned,10);
+});
+
+test('cache caps both key and winner memory and never invalidates in-flight entries',()=>{
+  const cache=new BlastCache(600), queries=[];
+  const a=cache.claim({id:'r1',seq:'AAAA'},queries);
+  assert.equal(a,cache.claim({id:'r2',seq:'AAAA'},queries));
+  cache.claim({id:'r3',seq:'CCCC'},queries);
+  cache.claim({id:'r4',seq:'GGGG'},queries);
+  assert.ok(cache.bytes<=600);assert.equal(cache.size,1);
+  cache.complete(queries,new Map([['r1',['a']],['r4',['x'.repeat(500)]]]));
+  assert.deepEqual(a.targets,['a']);
+  assert.equal(cache.bytes,0);
+  const large=cache.claim({id:'r5',seq:'T'.repeat(501)},[]);
+  assert.equal(cache.size,0);
+  assert.equal(large.targets,null);
+  cache.disable();
+  cache.claim({id:'r6',seq:'C'},[]);
+  assert.equal(cache.bytes,0);
+});
+
+test('BLAST allocation failure releases the cache and keeps previously shared entries valid',async()=>{
+  const seqs=['AAAA','AAAA','CCCC','AAAA','CCCC','AAAA'];
+  const calls=[];
+  const tools={async run(tool,args,{files}){
+    const ids=[...files['query.fa'].matchAll(/^>(\S+)/gm)].map(m=>m[1]);
+    calls.push(ids);
+    if(ids.length>1)throw Error('out of memory');
+    return {exitCode:0,stdout:mockHit(ids[0],'a')};
+  }};
+  const result=await searchReads(seqs,tools);
+  assert.deepEqual(calls,[['read0','read2'],['read0'],['read2'],['read3'],['read4'],['read5']]);
+  assert.equal(result.sample.assigned,6);
+  assert.equal(result.sample.blastReused,1);
+  assert.equal(result.counts.get('a'),6);
+  assert.equal(result.local.warnings.length,1);
+});
+
+test('a long run of cache hits is bounded behind a blocked search and cancels cleanly',{timeout:5000},async()=>{
+  const controller=new AbortController(), file=readsFile(Array(1000).fill('AAAA'));
+  let started=0,requests=0;
+  const tools={async run(tool,args,{signal}){
+    started++;
+    await new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  }};
+  const pending=new ConsensusPipeline({tools}).searchSample({
+    file,name:'x',sample:{reads:1000,assigned:0},dbFiles:{},
+  },options,controller.signal,undefined,{batchConcurrency:2,runBatch:(work,signal)=>{
+    if(++requests===5)setTimeout(()=>controller.abort(),15);
+    return work(signal);
+  }});
+  await assert.rejects(pending,{name:'AbortError'});
+  assert.equal(started,1);
+  assert.equal(requests,5);
 });
