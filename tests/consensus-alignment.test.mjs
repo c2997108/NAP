@@ -13,7 +13,7 @@ const job = { file, name: 'sample' };
 const options = validateOptions({ haplotypes: false });
 const uc = (type, group, name) => [type, group, '*', '*', '*', '*', '*', '*', name, '*'].join('\t');
 
-function makeTools({ fail = false } = {}) {
+function makeTools({ fail = false, mergePairs = false } = {}) {
   let active = 0, peak = 0;
   const completed = [];
   return {
@@ -24,7 +24,8 @@ function makeTools({ fail = false } = {}) {
       assert.equal(tool, 'vsearch');
       const clusters = files['reads.fq']
         ? groups.flatMap((reads, group) => reads.map((name, index) => uc(index ? 'H' : 'S', group, name)))
-        : parseFasta(files['first.fa']).map(({ id }, group) => uc('S', group, id));
+        : parseFasta(files['first.fa']).map(({ id }, group) => mergePairs
+          ? uc(group % 2 ? 'H' : 'S', Math.floor(group / 2), id) : uc('S', group, id));
       return { exitCode: 0, stdout: '', stderr: '', files: { 'clusters.uc': clusters.join('\n'), 'centers.fa': '' } };
     },
     async align(input, { signal, onProgress }) {
@@ -98,6 +99,20 @@ test('parallel MAFFT records are committed in FASTQ cluster order', async () => 
   assert.ok(progress.every(({ fraction }, index) => !index || fraction >= progress[index - 1].fraction));
   assert.deepEqual(progress.flatMap(({ extra }) => extra.completedClusters ?? []), [1, 2, 3, 4]);
   assert.equal(progress.at(-1).fraction, 1);
+});
+
+test('only selected representatives get a second MAFFT using their original read subset', async () => {
+  const tools = makeTools({ mergePairs: true });
+  const result = await new ConsensusPipeline({ tools }).analyseSample(job, { ...options, maxReads: 2 });
+  assert.deepEqual(tools.completed, [0, 1, 2, 3, 0, 2]);
+  assert.equal(result.sample.round1, 4);
+  assert.equal(result.sample.round2, 2);
+  for (const [index, entry] of result.entries.entries()) {
+    assert.equal(entry.count, 6);
+    assert.equal('source' in entry, false);
+    assert.deepEqual(parseFasta(entry.alignment).map(r => r.id), ['consensus', ...groups[index * 2].slice(0, 2)]);
+    assert.equal(await result.local.files.get('output-consensus-alignments/' + entry.id + '.fasta.mafft').text(), entry.alignment);
+  }
 });
 
 test('a failed MAFFT alignment cancels other alignments in its sample', async () => {

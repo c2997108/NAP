@@ -27,6 +27,23 @@ function options(args) {
   settings.iterate = Math.min(settings.iterate, 16); // upstream shell driver caps refinement at 16
   return settings;
 }
+function selectStrategy(config, count, maxLength) {
+  if (!config.auto) return config;
+  if (maxLength < 3000 && count < 100) return Object.assign(config, { pair: 'local', iterate: 16, retree: 1 });
+  if (maxLength < 1000 && count < 200) return Object.assign(config, { pair: 'local', iterate: 2, retree: 1 });
+  if (maxLength < 10000 && count < 500) return Object.assign(config, { pair: 'ktuples', iterate: 2, retree: 2 });
+  return Object.assign(config, { pair: 'ktuples', iterate: 0, retree: 2 });
+}
+// Only a prefetch hint. The worker always uses MAFFT's actual countlen output.
+export function mafftCommands(args, { count, maxLength }) {
+  const config = selectStrategy(options(args), count, maxLength);
+  const commands = ['countlen'];
+  if (config.direction) commands.push('makedirectionlist', 'setdirection');
+  commands.push(config.pair === 'ktuples' ? 'disttbfast' : 'tbfast');
+  if (config.pair === 'ktuples' && config.iterate) commands.push('dndpre');
+  if (config.iterate) commands.push('dvtditr');
+  return [...commands, 'f2cl'].map(name => 'mafft-' + name);
+}
 function validate(fasta) {
   if (typeof fasta !== 'string') fasta = decoder.decode(fasta);
   const records = [];
@@ -61,12 +78,7 @@ export async function alignMafft(input, args, run, progress = () => {}) {
   if (!match) throw new Error('MAFFT could not inspect the input');
   const count = Number(match[1]), maxLength = Number(match[2]);
   if (count >= 20000) throw new Error('This MAFFT wrapper supports fewer than 20000 sequences (large/PartTree modes are not ported).');
-  if (config.auto) {
-    if (maxLength < 3000 && count < 100) Object.assign(config, { pair: 'local', iterate: 16, retree: 1 });
-    else if (maxLength < 1000 && count < 200) Object.assign(config, { pair: 'local', iterate: 2, retree: 1 });
-    else if (maxLength < 10000 && count < 500) Object.assign(config, { pair: 'ktuples', iterate: 2, retree: 2 });
-    else Object.assign(config, { pair: 'ktuples', iterate: 0, retree: 2 });
-  }
+  selectStrategy(config, count, maxLength);
   total = 3 + (config.direction ? 2 : 0) + (config.iterate ? 1 : 0) + (config.pair === 'ktuples' && config.iterate ? 1 : 0);
   report('countlen');
   if (config.direction) {

@@ -6,12 +6,14 @@ export class SampleSlots {
   #extraLimit = 0;
   #limit = 1;
   #active = 0;
+  #byKind = new Map();
 
   constructor(onActivity = () => {}) {
     this.onActivity = onActivity;
   }
 
   get active() { return this.#active; }
+  activeFor(kind) { return this.#byKind.get(kind) || 0; }
 
   setCapacity(limit, reservedSamples) {
     this.#limit = limit;
@@ -22,8 +24,8 @@ export class SampleSlots {
   forSample() {
     const sample = { active: 0 }, requests = new Map();
     return {
-      request: (id, grant) => {
-        const request = { sample, grant };
+      request: (id, grant, kind) => {
+        const request = { sample, grant, kind };
         requests.set(id, request);
         this.#waiting.add(request);
         this.#dispatch();
@@ -31,24 +33,25 @@ export class SampleSlots {
       release: id => {
         const request = requests.get(id);
         if (!requests.delete(id)) return;
-        if (!this.#waiting.delete(request)) this.#adjust(sample, -1);
+        if (!this.#waiting.delete(request)) this.#adjust(request, -1);
         this.#dispatch();
       },
       close: () => {
-        for (const request of requests.values()) this.#waiting.delete(request);
+        for (const request of requests.values()) {
+          if (!this.#waiting.delete(request)) this.#adjust(request, -1);
+        }
         requests.clear();
-        this.#adjust(sample, -sample.active);
         this.#dispatch();
       },
     };
   }
 
-  #adjust(sample, delta) {
-    if (!delta) return;
+  #adjust({ sample, kind }, delta) {
     this.#extra -= Math.max(0, sample.active - 1);
     sample.active += delta;
     this.#extra += Math.max(0, sample.active - 1);
     this.#active += delta;
+    this.#byKind.set(kind, this.activeFor(kind) + delta);
     this.onActivity(this.#active);
   }
 
@@ -57,7 +60,7 @@ export class SampleSlots {
       if (this.#active >= this.#limit) break;
       if (this.#extra > this.#extraLimit || (request.sample.active && this.#extra === this.#extraLimit)) continue;
       this.#waiting.delete(request);
-      this.#adjust(request.sample, 1);
+      this.#adjust(request, 1);
       request.grant();
     }
   }

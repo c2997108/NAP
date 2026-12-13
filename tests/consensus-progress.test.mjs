@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ConsensusProgress } from '../public/get-consensus/app/progress.mjs';
-import { alignMafft } from '../public/get-consensus/mafft.mjs';
+import { alignMafft, mafftCommands } from '../public/get-consensus/mafft.mjs';
 
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} != ${expected}`);
 const jobs = [{ name: 'A', file: { name: 'A.fq', size: 100 } }, { name: 'B', file: { name: 'B.fq', size: 300 } }];
@@ -61,6 +61,19 @@ test('MAFFT fractions advance after completed native stages, including automatic
   assert.ok(history.some(step => step.totalSteps === 6 && step.fraction > 0 && step.fraction < 1));
   assert.ok(history.every((step, index) => !index || step.fraction >= history[index - 1].fraction));
   assert.equal(history.at(-1).fraction, 1);
+});
+
+test('MAFFT prefetch selects the stages actually used for each automatic strategy', async () => {
+  for (const [count, maxLength] of [[30, 400], [100, 999], [100, 1000], [200, 400], [30, 10000], [500, 400]]) {
+    const args = ['--auto', '--adjustdirection'], completed = [];
+    const run = runner(null, completed);
+    await alignMafft(input, args, async (tool, argv, files) => {
+      const result = await run(tool, argv, files);
+      if (tool === 'mafft-countlen') result.stdout = `${count} x ${maxLength} - 4\n`;
+      return result;
+    });
+    assert.deepEqual(mafftCommands(args, { count, maxLength }), completed.map(command => 'mafft-' + command));
+  }
 });
 
 test('failed MAFFT stages do not receive completion credit', async () => {

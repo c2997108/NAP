@@ -5,7 +5,7 @@ import { outputTransfers } from '../../shared/output-blob.mjs';
 
 const waiting = new Map();
 let requestId = 0;
-async function runWithSlot(work, signal) {
+async function runWithSlot(work, signal, slotKind) {
   signal?.throwIfAborted();
   const id = ++requestId;
   let abort;
@@ -14,7 +14,7 @@ async function runWithSlot(work, signal) {
       abort = () => reject(signal.reason);
       waiting.set(id, resolve);
       signal?.addEventListener('abort', abort, { once: true });
-      self.postMessage({ slotRequest: id });
+      self.postMessage({ slotRequest: id, slotKind });
     });
     signal?.throwIfAborted();
     return await work(signal);
@@ -31,7 +31,7 @@ self.onmessage = async ({ data }) => {
     return;
   }
   try {
-    const pipeline = new ConsensusPipeline({ tools: new ConsensusTools({ compiledModules: data.kind === 'blast' }) });
+    const pipeline = new ConsensusPipeline({ tools: new ConsensusTools({ compiledModules: true }) });
     const progress = value => self.postMessage({ progress: value });
     const schedule = data.scheduledWork ? runWithSlot : undefined;
     const result = data.kind === 'analysis'

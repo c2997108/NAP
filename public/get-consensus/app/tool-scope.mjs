@@ -10,14 +10,15 @@ export function toolScope(tools, { label = '', signal, options, onProgress = () 
   const warn = message => { warnings.push(message); emit(message); };
   const run = async (tool, args, settings = {}) => {
     signal?.throwIfAborted(); onCommand(); emit(`${tool}: ${args.slice(0, 5).join(' ')}`);
-    const result = await tools.run(tool, args, { ...settings, signal });
+    const result = await tools.run(tool, args, { signal, ...settings });
     if (result.exitCode) throw Object.assign(new Error(`${label ? `${label}: ` : ''}${tool} が終了コード ${result.exitCode} で失敗しました。\n${result.stderr.slice(-4000)}`),
       isMemoryAllocationError(result.stderr) ? { code: 'WASM_MEMORY' } : {});
     return result;
   };
   const align = async (records, onProgress = () => {}, { signal: alignmentSignal = signal, warnings: alignmentWarnings = warnings } = {}) => {
     alignmentSignal?.throwIfAborted(); onCommand(); emit(`MAFFT: ${records.length} 配列をアラインメント`);
-    const input = fasta(records), settings = { args: [...(options.adjustDirection ? ['--adjustdirection'] : []), '--auto'], signal: alignmentSignal, onProgress: step => {
+    const size = { count: records.length, maxLength: records.reduce((max, r) => Math.max(max, r.seq.length), 0) };
+    const input = fasta(records), settings = { size, args: [...(options.adjustDirection ? ['--adjustdirection'] : []), '--auto'], signal: alignmentSignal, onProgress: step => {
       if (typeof step.fraction === 'number') { onProgress(step); emit(`MAFFT ${step.command}: ${step.completedSteps} / ${step.totalSteps ?? '?'} 段階完了`); }
     } };
     const isolatedAtStart = isolatedMafft;

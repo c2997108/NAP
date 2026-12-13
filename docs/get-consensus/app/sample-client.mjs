@@ -24,7 +24,7 @@ export class ConsensusSamples {
           slots.request(id, () => {
             try { worker?.postMessage({ slotGranted: id }); }
             catch (error) { done(); reject(error); }
-          });
+          }, data.slotKind);
           return;
         }
         if (data.slotRelease !== undefined) { slots.release(data.slotRelease); return; }

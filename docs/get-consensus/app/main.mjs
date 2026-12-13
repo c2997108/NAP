@@ -164,7 +164,10 @@ $('#start').onclick=()=>{
       if(data.progress) {
         const p=data.progress,active=p.parallel?.activeSamples,alignments=p.parallel?.activeAlignments,blast=p.parallel?.activeBlastBatches;
         updateProgress(p);
-        const toolActivity=alignments ? ` · MAFFT ${alignments} クラスター実行中` : blast ? ` · BLAST ${blast}/${p.parallel.blastBatchLimit} バッチ実行中` : '';
+        const mappings=p.parallel?.activeMappings;
+        const toolActivity=(alignments ? ` · MAFFT ${alignments} クラスター実行中` : '')+
+          (mappings ? ` · minimap2 ${mappings} ジョブ実行中` : '')+
+          (blast ? ` · BLAST ${blast}/${p.parallel.blastBatchLimit} バッチ実行中` : '');
         status(p.message+(active?.length?` · ${active.length} サンプル実行中（${active.join(', ')}）`:'')+toolActivity);
         if(!p.transient) {history.push(p.message);if(history.length>80)history.shift();$('#log').textContent=history.join('\n');$('#log').scrollTop=$('#log').scrollHeight;}
       }

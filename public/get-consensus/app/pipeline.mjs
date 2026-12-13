@@ -4,6 +4,7 @@ import { DEFAULT_MIN_READ_QUALITY, qualityClusters } from './qcluster.mjs';
 import { callVariants } from './variants.mjs';
 import { haplotypes,phasePositions } from './haplotype.mjs';
 import { mapParallel } from './parallel.mjs';
+import { mapReads } from './mapping.mjs';
 import { SampleSlots } from './sample-slots.mjs';
 import { ConsensusProgress } from './progress.mjs';
 import { ConsensusSamples } from './sample-client.mjs';
@@ -59,10 +60,10 @@ export function blastCounts(text,{blastIdentity=.9,minBitscore=200}={}) {
 }
 export class ConsensusPipeline {
   constructor({tools=new ConsensusTools(),sampleJobs=new ConsensusSamples(),onProgress=()=>{},environment=globalThis.navigator||{}}={}) {this.tools=tools;this.sampleJobs=sampleJobs;this.onProgress=onProgress;this.environment=environment;}
-  async analyseSample({file,name},o,signal,onProgress=()=>{},{runAlignment,alignmentConcurrency=1}={}) {
+  async analyseSample({file,name},o,signal,onProgress=()=>{},{runAlignment:schedule,alignmentConcurrency=1}={}) {
       const local=toolScope(this.tools,{label:name,signal,options:o,onProgress,onCommand:()=>onProgress({command:true})}),{save,emit,warn,run,align}=local,entries=[];
       const step=(stage,fraction,detail='',extra={})=>onProgress({step:{stage,fraction,detail,extra},message:`[${name}] ${file.name}: ${detail}`});
-      const alignGroups=(groups,{stage,label,start,span},makeAlignment)=>{
+      const alignGroups=(groups,{stage,label,start,span,passes=1},makeAlignment)=>{
         const fractions=new Float64Array(groups.length);
         let total=0,completed=0;
         const recordProgress=(index,fraction)=>{
@@ -72,12 +73,12 @@ export class ConsensusPipeline {
           }
           return start+span*(completed===groups.length ? 1 : Math.min(1,total/groups.length));
         };
-        return mapParallel(groups,runAlignment ? alignmentConcurrency : 1,async(group,index,taskSignal)=>{
+        return mapParallel(groups,schedule ? alignmentConcurrency : 1,async(group,index,taskSignal)=>{
           const warnings=[];
-          const work=(alignmentSignal=taskSignal)=>makeAlignment(group,(records,offset)=>align(records,p=>{
-            step(stage,recordProgress(index,(offset+p.fraction)/2),`${label} ${index+1}/${groups.length} · MAFFT ${p.command} ${p.completedSteps}/${p.totalSteps??'?'}`);
+          const work=(alignmentSignal=taskSignal)=>makeAlignment(group,(records,offset=0)=>align(records,p=>{
+            step(stage,recordProgress(index,(offset+p.fraction)/passes),`${label} ${index+1}/${groups.length} · MAFFT ${p.command} ${p.completedSteps}/${p.totalSteps??'?'}`);
           },{signal:alignmentSignal,warnings}));
-          const result=runAlignment ? await runAlignment(work,taskSignal) : await work();
+          const result=schedule ? await schedule(work,taskSignal,'mafft') : await work();
           taskSignal.throwIfAborted();
           completed++;
           step(stage,recordProgress(index,1),`${completed}/${groups.length} ${label}完了`,stage==='aligning' ? {completedClusters:completed} : {});
@@ -108,11 +109,10 @@ export class ConsensusPipeline {
       if(!clusters.length) {warn(`${file.name}: ${o.minReads} reads 以上のクラスターがありません。BLAST 集計には使用します。`);step('analysed',1,'サンプル解析完了・BLAST待ち');return {local:{files:local.files,warnings:local.warnings},sample,entries,ties};}
       // File glob ordering in the shell determines round1 input order.
       clusters.sort((a,b)=>compare(`cluster${a.id}_${a.members.length}reads`,`cluster${b.id}_${b.members.length}reads`));
-      const firstAlignments=await alignGroups(clusters,{stage:'aligning',label:'クラスター',start:0,span:1},async(cluster,alignPair)=>{
+      const firstAlignments=await alignGroups(clusters,{stage:'aligning',label:'クラスター',start:0,span:1},async(cluster,alignOne)=>{
         const clusterId=`cluster${cluster.id}_${cluster.members.length}reads`,subset=cluster.members.slice(0,o.maxReads);
-        const msa=await alignPair(subset,0),c=consensus(msa,`consensus_${safeName(file.name)}_${clusterId}`);
-        const alignment=await alignPair([c,...subset],1);
-        return {...c,count:cluster.members.length,alignment};
+        const msa=await alignOne(subset),c=consensus(msa,`consensus_${safeName(file.name)}_${clusterId}`);
+        return {...c,count:cluster.members.length,source:cluster};
       });
       const first=firstAlignments.map(({result:entry,warnings})=>{
         local.warnings.push(...warnings);ties+=entry.ties;
@@ -128,9 +128,16 @@ export class ConsensusPipeline {
         const representative=[...members].sort((a,b)=>b.count-a.count || compare(a.id,b.id))[0];
         return {members,representative,count:members.reduce((n,r)=>n+r.count,0)};
       }).sort((a,b)=>b.count-a.count || compare(a.representative.id,b.representative.id));
+      // The display alignment is not used for clustering. Only retained
+      // representatives need one, with their original ID and original reads.
+      const displays=await alignGroups(second,{stage:'merging',label:'代表配列の表示用アラインメント',start:.05,span:.95},({representative},alignOne)=>
+        alignOne([representative,...representative.source.members.slice(0,o.maxReads)]));
       const references=second.map((g,i)=>{
-        const c={...g.representative,id:`${name}_cluster${i+1}_${g.count}reads`,count:g.count,sample:name,type:'cluster'};
-        c.alignment=c.alignment.replace(/^>consensus_.*$/m,'>consensus'); return c;
+        const {source,...representative}=g.representative;
+        const {result,warnings}=displays[i];
+        local.warnings.push(...warnings);
+        return {...representative,id:`${name}_cluster${i+1}_${g.count}reads`,count:g.count,sample:name,type:'cluster',
+          alignment:result.replace(/^>consensus_.*$/m,'>consensus')};
       });
       sample.round2=references.length; entries.push(...references);
       for(const c of references) {save(`output-consensus-alignments/${c.id}.fasta.mafft`,c.alignment);save(`output-consensus-fastq/${c.id}.fq`,fastq([c]));}
@@ -141,10 +148,14 @@ export class ConsensusPipeline {
           const ref=fasta(references);
           let bam;
           {
-            step('mapping',0,'リードをコンセンサスにマッピング');
-            const {stdout}=await run('minimap2',['-ax','map-ont','-t','1','ref.fa','reads.fq'],{files:{'ref.fa':ref,'reads.fq':fastq(reads)}});
+            const {sam,batches,retries}=await mapReads(reads,ref,run,{
+              schedule,limit:alignmentConcurrency,signal,warn,
+              onProgress:(fraction,done,total)=>step('mapping',.2*fraction,`minimap2 マッピング ${done}/${total} 分割完了`),
+            });
+            sample.mappingBatches=batches;
+            sample.mappingRetries=retries;
             step('mapping',.2,'マッピング完了・BAMをソート');
-            const sorted=await run('samtools',['sort','-@','0','-m','64M','-o','reads.bam','reads.sam'],{files:{'reads.sam':stdout},outputs:['reads.bam']});
+            const sorted=await run('samtools',['sort','-@','0','-m','64M','-o','reads.bam','reads.sam'],{files:{'reads.sam':sam},outputs:['reads.bam']});
             bam=sorted.files['reads.bam'];
           }
           step('mapping',.35,'BAMのソート完了');
@@ -182,7 +193,7 @@ export class ConsensusPipeline {
         }
         if(haplotypeGroups) {
           step('mapping',.88,`${haplotypeGroups.length} ハプロタイプを検出`);
-          const hapAlignments=await alignGroups(haplotypeGroups,{stage:'mapping',label:'ハプロタイプ',start:.88,span:.12},async(h,alignPair)=>{
+          const hapAlignments=await alignGroups(haplotypeGroups,{stage:'mapping',label:'ハプロタイプ',start:.88,span:.12,passes:2},async(h,alignPair)=>{
             const msa=await alignPair(h.members,0),c=consensus(msa,h.id);
             const alignment=await alignPair([{id:`haplotype_${h.id}.fasta`,seq:h.seq},...h.members],1);
             return {...c,count:h.count,sample:name,type:'haplotype',alignment};
@@ -306,13 +317,18 @@ export class ConsensusPipeline {
     const parallelSettings={parallelMode:o.parallelMode,parallelCount:o.parallelSamples};
     const plan=fileParallelPlan(parallelSettings,inputFiles||[],{readsInMemory:true,retainedBytes},this.environment);
     let alignmentLimit=fileParallelPlan(parallelSettings,inputFiles||[],{readsInMemory:true,retainedBytes,jobs:Infinity},this.environment).limit;
-    const concurrency={...plan,samplePeak:0,blastPeak:0,alignmentLimit,alignmentPeak:0,blastBatchPeak:0,blastBatchReductions:0};
-    const alignmentSlots=new SampleSlots(active=>{concurrency.alignmentPeak=Math.max(concurrency.alignmentPeak,active);});
+    const concurrency={...plan,samplePeak:0,blastPeak:0,alignmentLimit,alignmentPeak:0,mappingPeak:0,blastBatchPeak:0,blastBatchReductions:0};
+    // MAFFT and minimap2 may overlap across FASTQs. Both draw on one budget.
+    const alignmentSlots=new SampleSlots(()=>{
+      concurrency.alignmentPeak=Math.max(concurrency.alignmentPeak,alignmentSlots.activeFor('mafft'));
+      concurrency.mappingPeak=Math.max(concurrency.mappingPeak,alignmentSlots.activeFor('minimap2'));
+    });
     const blastSlots=new SampleSlots(active=>{concurrency.blastBatchPeak=Math.max(concurrency.blastBatchPeak,active);});
     // Each sample owns its kept outputs; merge in input order after the
     // barrier so worker completion order never changes consensus selection.
     const scope=(label='',signal)=>toolScope(this.tools,{label,signal,options:o,onCommand:()=>{commands++;},onProgress:p=>this.onProgress({
-      ...p,commands,parallel:parallel && {...parallel,activeAlignments:alignmentSlots.active,activeBlastBatches:blastSlots.active,blastBatchLimit},...tracker?.snapshot(),
+      ...p,commands,parallel:parallel && {...parallel,activeAlignments:alignmentSlots.activeFor('mafft'),
+        activeMappings:alignmentSlots.activeFor('minimap2'),activeBlastBatches:blastSlots.active,blastBatchLimit},...tracker?.snapshot(),
     })});
     const global=scope('',signal),{files,warnings,save,emit,run}=global;
     const merge=local=>{for(const [name,data] of local.files) files.set(name,data);warnings.push(...local.warnings);};

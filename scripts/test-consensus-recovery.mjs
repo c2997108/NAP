@@ -31,10 +31,24 @@ try {
     const { toolScope } = await import('./app/tool-scope.mjs');
     const { haplotypes, phasePositions } = await import('./app/haplotype.mjs');
     const { ConsensusPipeline, validateOptions } = await import('./app/pipeline.mjs');
+    const { mapReads } = await import('./app/mapping.mjs');
     const tools = new ConsensusTools(), records = [{id:'a',seq:'ACGTAACGTTTT'},{id:'b',seq:'ACGTAACGTT'},{id:'c',seq:'ACGTAACGTTTT'}];
     const input = records.map(r=>`>${r.id}\n${r.seq}\n`).join('');
     const fast = await tools.align(input), isolated = await tools.align(input, {isolatedStages:true});
     if (fast.stdout !== isolated.stdout) throw Error('Stage isolation changes the alignment');
+    const cached = new ConsensusTools({compiledModules:true});
+    const shared = toolScope(cached, {options:{adjustDirection:false}});
+    const requests = new Map(), nativeFetch = globalThis.fetch;
+    globalThis.fetch = (url, ...args) => {
+      if (String(url).endsWith('.wasm')) requests.set(String(url), (requests.get(String(url)) || 0) + 1);
+      return nativeFetch(url, ...args);
+    };
+    try {
+      const alignments = await Promise.all([shared.align(records), shared.align(records)]);
+      if (alignments.some(text => text !== fast.stdout) || requests.size !== 4 || [...requests.values()].some(n => n !== 1)) {
+        throw Error('Concurrent MAFFT workers did not reuse the four modules or changed the alignment');
+      }
+    } finally { globalThis.fetch = nativeFetch; }
     const audit = new Int32Array(new SharedArrayBuffer(4)), NativeWorker=globalThis.Worker;
     let active=0,peak=0;
     globalThis.Worker=class extends NativeWorker {
@@ -43,7 +57,7 @@ try {
       release(){if(!this.disposed){this.disposed=true;active--;this.removeEventListener('message',this.complete);}}
       terminate(){this.release();super.terminate();}
     };
-    const scope = toolScope(tools, {options:{adjustDirection:false}});
+    const scope = toolScope(cached, {options:{adjustDirection:false}});
     const recovered = await scope.align(records);
     if (recovered !== fast.stdout || scope.warnings.length !== 1 || audit[0] !== 1 || active !== 0 || peak !== 1) throw Error('Allocation fallback failed or retained a stage worker');
     globalThis.Worker=NativeWorker;
@@ -67,6 +81,13 @@ try {
     const selected=haplotypes(sam,variants,reference,{...options,phasePileup:filtered.stdout});
     if(JSON.stringify(all)!==JSON.stringify(selected) || selected.haplotypes.length!==2)throw Error('Position filtering changes haplotypes');
     const demo=await fetch('../examples/expected.json').then(r=>r.json()),sequences=demo.samples.map(s=>s.sequence);
+    const reads=Array.from({length:4001},(_,i)=>({id:'r'+i,seq:sequences[i%2],qual:'I'.repeat(sequences[i%2].length)}));
+    const references=sequences.map((seq,i)=>`>ref${i}\n${seq}\n`).join('');
+    const serial=await mapReads(reads,references,shared.run);
+    const parallel=await mapReads(reads,references,shared.run,{limit:8,schedule:(work,signal)=>work(signal)});
+    if(serial.batches!==1 || parallel.batches!==3 || !serial.sam.includes('r4000\t') || serial.sam!==parallel.sam) {
+      throw Error('Split minimap2 changed the SAM header, records or read order');
+    }
     const db=await tools.run('makeblastdb',['-in','references.fa','-dbtype','nucl','-blastdb_version','4','-out','db'],{files:{'references.fa':sequences.map((seq,i)=>`>ref${i}\n${seq}\n`).join('')},outputs:null});
     if(db.exitCode)throw Error(db.stderr);
     const dbFiles=Object.fromEntries(Object.entries(db.files).filter(([name])=>name.startsWith('db.')));
@@ -88,6 +109,7 @@ try {
   assert.ok(report.pileup.filteredBytes < report.pileup.fullBytes / 100);
   await writeFile(new URL('consensus-recovery-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),browser:browser.version(),...report},null,2)+'\n');
   console.log('PASS real MAFFT allocation recovery preserves alignment and releases each stage worker');
+  console.log('PASS concurrent MAFFT reuses one compilation per stage and minimap2 matches serial SAM byte for byte');
   console.log(`PASS real samtools restricted pileup preserves reads/depth/haplotypes (${report.pileup.fullBytes} -> ${report.pileup.filteredBytes} bytes)`);
   console.log('PASS real BLAST allocation recovery preserves fixture counts after splitting failed batches without retaining intermediate files');
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

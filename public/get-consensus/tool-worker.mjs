@@ -117,7 +117,9 @@ self.onmessage = async ({ data }) => {
   try {
     const { tool, args, ...options } = data;
     const result = tool === 'mafft'
-      ? await alignMafft(options.stdin, args, callTool, (command, detail) => self.postMessage({ progress: detail || command }))
+      ? await alignMafft(options.stdin, args,
+        (command, argv, files) => callTool(command, argv, { ...files, wasmModule: options.mafftModules?.[command] }),
+        (command, detail) => self.postMessage({ progress: detail || command }))
       : await callTool(tool, args, options);
     self.postMessage({ result }, byteTransfers(Object.values(result.files)));
   } catch (error) { self.postMessage({ error: error.stack || error.message || String(error), ...(isMemoryAllocationError(error) ? { code: 'WASM_MEMORY' } : {}) }); }
