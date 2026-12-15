@@ -1,3 +1,18 @@
+// One pause per reduction, including when several peers fail together.
+export const memoryRetryDelay = round => Math.min(4000, 1000 * 2 ** (round - 1));
+
+export function waitForMemory(round, signal) {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, memoryRetryDelay(round));
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
 export function isMemoryAllocationError(error) {
   return error?.code === 'WASM_MEMORY' || /WebAssembly\.Memory\(\).*?(?:could not allocate|allocation failed)|out of memory|Cannot enlarge memory arrays|Array buffer allocation failed|\bcannot allocate\b|\ballocation (?:error|failed)\b|\bfailed to allocate\b|std::bad_alloc|Aborted\(OOM\)/i.test(error?.message || String(error));
 }

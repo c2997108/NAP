@@ -1,5 +1,5 @@
 import { fasta } from './sequence.mjs';
-import { isMemoryAllocationError } from './memory.mjs';
+import { isMemoryAllocationError, waitForMemory } from './memory.mjs';
 import { outputBlob } from '../../shared/output-blob.mjs';
 
 export function toolScope(tools, { label = '', signal, options, onProgress = () => {}, onCommand = () => {} }) {
@@ -15,7 +15,7 @@ export function toolScope(tools, { label = '', signal, options, onProgress = () 
       isMemoryAllocationError(result.stderr) ? { code: 'WASM_MEMORY' } : {});
     return result;
   };
-  const align = async (records, onProgress = () => {}, { signal: alignmentSignal = signal, warnings: alignmentWarnings = warnings } = {}) => {
+  const align = async (records, onProgress = () => {}, { signal: alignmentSignal = signal, warnings: alignmentWarnings = warnings, retrySlot } = {}) => {
     alignmentSignal?.throwIfAborted(); onCommand(); emit(`MAFFT: ${records.length} 配列をアラインメント`);
     const size = { count: records.length, maxLength: records.reduce((max, r) => Math.max(max, r.seq.length), 0) };
     const input = fasta(records), settings = { size, args: [...(options.adjustDirection ? ['--adjustdirection'] : []), '--auto'], signal: alignmentSignal, onProgress: step => {
@@ -35,7 +35,10 @@ export function toolScope(tools, { label = '', signal, options, onProgress = () 
         const warning = 'メモリー不足: MAFFTの各段階のWorkerを終了してから次を実行する方法で再試行します。';
         alignmentWarnings.push(warning); emit(warning);
       }
-      isolatedMafft = true; onCommand(); result = await tools.align(input, { ...settings, isolatedStages: true });
+      isolatedMafft = true;
+      if (retrySlot) await retrySlot();
+      else await waitForMemory(1, alignmentSignal);
+      onCommand(); result = await tools.align(input, { ...settings, isolatedStages: true });
       if (result.exitCode) throw new Error(`MAFFT に失敗しました。\n${result.stderr}`);
     }
     return result.stdout;

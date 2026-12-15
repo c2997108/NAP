@@ -30,6 +30,7 @@ function mockTools({ memory = false, fatal = false, delay = 12 } = {}) {
         signal?.addEventListener('abort',abort,{once:true});
       });
       if(failing)throw memory?Object.assign(Error('WebAssembly.Memory(): could not allocate memory'),{code:'WASM_MEMORY'}):Error('invalid BLAST input');
+      if(files['control.nhr'])return {exitCode:0,files:{'hits.tsv':new Uint8Array()}};
       return { exitCode:0, stdout:'', stderr:'', files:{'hits.tsv':new TextEncoder().encode(ids.map(id=>`${id}\tr${files['reference.nhr'][0]}\t100.000\t200\t0\t0\t1\t200\t1\t200\t1e-90\t400\n`).join(''))} };
     } finally { state.active--; }
   } };
@@ -77,11 +78,15 @@ test('automatic CPU parallelism overlaps tool jobs and preserves serial scientif
 });
 test('automatic memory uses the device hint rather than the old 1024 MiB ceiling, with an explicit fallback and manual override', () => {
   assert.equal(defaults.memoryMode,'auto');
-  assert.deepEqual(memoryBudget(defaults,{deviceMemory:32}),{mode:'auto',budgetMB:8192,automaticBudgetMB:8192,deviceMemoryGB:32,source:'device'});
-  assert.equal(memoryBudget(defaults,environment).budgetMB,2048);
-  assert.equal(memoryBudget(defaults,{}).budgetMB,512);
-  assert.equal(memoryBudget(defaults,{deviceMemory:NaN}).source,'fallback');
-  assert.equal(memoryBudget(defaults,{deviceMemory:0}).source,'fallback');
+  assert.deepEqual(memoryBudget(defaults,{deviceMemory:32}),{mode:'auto',budgetMB:16384,automaticBudgetMB:16384,deviceMemoryGB:32,source:'device'});
+  assert.equal(memoryBudget(defaults,environment).budgetMB,4096);
+  for(const deviceMemory of [undefined,null,NaN,0,-1,Infinity]) {
+    assert.deepEqual(memoryBudget(defaults,{deviceMemory}),{mode:'auto',budgetMB:4096,automaticBudgetMB:4096,deviceMemoryGB:null,source:'fallback'});
+  }
+  assert.equal(memoryBudget(defaults,{deviceMemory:2}).budgetMB,512);
+  assert.equal(parallelPlan(defaults,{groups:12},{hardwareConcurrency:8}).limit,8);
+  assert.equal(parallelPlan(defaults,{groups:12,referenceBytes:32*MiB},{hardwareConcurrency:8}).limit,8);
+  assert.equal(parallelPlan({...defaults,memoryMode:'manual',memoryBudgetMB:256},{groups:12},{hardwareConcurrency:8}).limit,1);
   assert.equal(memoryBudget(defaults,{deviceMemory:.25}).budgetMB,64);
   const manual=validateOptions({memoryMode:'manual',memoryBudgetMB:8192});
   assert.equal(memoryBudget(manual,{}).budgetMB,8192,'Manual budget works even if device RAM is unavailable');
@@ -113,6 +118,13 @@ test('allocation failure reduces the shared limit for subsequent volumes and ret
   assert.equal(await actual.files.get('blast.tsv').text(),await expected.files.get('blast.tsv').text());
   assert.equal(await actual.files.get('all.cnt.seq.qual.tax.sp.txt').text(),await expected.files.get('all.cnt.seq.qual.tax.sp.txt').text());
   assert.match(actual.manifest.warnings.join('\n'),/4から2/);
+});
+test('a reference search backs off for its remaining volumes and resets for the control', async () => {
+  const result=await runAnnotation(input({internalControl:seq,parallelQueries:4,batchSize:3}),{tools:mockTools({memory:true}),environment});
+  const c=result.manifest.execution.concurrency;
+  assert.deepEqual(c.reference,{initialLimit:4,finalLimit:2,memoryRetries:1});
+  assert.deepEqual(c.control,{initialLimit:4,finalLimit:4,memoryRetries:0});
+  assert.equal(c.memoryRetries,1);
 });
 test('failure and cancellation drain every active query job before the pipeline rejects', async () => {
   const broken=mockTools({fatal:true});

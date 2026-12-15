@@ -1,3 +1,4 @@
+import { waitForMemory } from '../../get-consensus/app/memory.mjs';
 import { prepareInputs, parseHits, assignHits, renderFastq, readFastq } from './demultiplex-core.mjs';
 import { ASSIGNMENT_HEADER, reportFiles } from './demultiplex-results.mjs';
 import { createReadDistribution, addReadDistribution, serializeReadDistribution, sampleStatistics } from './demultiplex-statistics.mjs';
@@ -15,14 +16,14 @@ export async function createDatabases(prepared, blast) {
     if (result.exitCode !== 0) throw new Error(`makeblastdb: ${result.stderr || result.stdout}`);
   }
 }
-export async function runPipeline({ fastqFiles, primerText, sampleText, options, inputReadCount, diagnostics = false, prepared: inputPrepared, databaseReady = false, includeReports = true, allowEmpty = false }, blast, notify = () => {}) {
+export async function runPipeline({ fastqFiles, primerText, sampleText, options, inputReadCount, recovery, diagnostics = false, prepared: inputPrepared, databaseReady = false, includeReports = true, allowEmpty = false }, blast, notify = () => {}) {
   const started = performance.now();
   if (!fastqFiles?.length) throw new Error('FASTQ または FASTQ.gz を選択してください。');
   const prepared = inputPrepared || prepareInputs(primerText, sampleText, options);
   const parts = new Map(), counts = new Map(), histogram = new Map(), distributions = new Map();
   const add = (name, text) => { if (!parts.has(name)) parts.set(name, []); parts.get(name).push(text); };
   let totalReads = 0, assignedReads = 0, segments = 0, totalBases = 0, batches = 0, consumed = 0, memoryRetries = 0;
-  let batchLimit = Math.min(prepared.options.batchSize, batchLimits.get(blast) || Infinity);
+  let batchLimit = Math.min(prepared.options.batchSize, batchLimits.get(blast) || Infinity, recovery?.batchLimit ?? Infinity);
   const totalBytes = fastqFiles.reduce((sum, file) => sum + file.size, 0);
   let phase = 'counting', inputReads = null, countedReads = 0, scanConsumed = 0;
   const progress = stage => notify({ type: 'progress', stage, phase, inputReads, countedReads, scanConsumed, totalReads, assignedReads, segments, batches, consumed, totalBytes });
@@ -79,9 +80,13 @@ export async function runPipeline({ fastqFiles, primerText, sampleText, options,
       if (!/BLAST ran out of memory/i.test(error.message) || records.length === 1) throw error;
       batches--; memoryRetries++;
       batchLimit = Math.ceil(records.length / 2);
+      // The coordinator can retire this worker, halve parallelism and retry
+      // the retained input with smaller batches. At one lane split locally.
+      if (recovery?.concurrency > 1) throw Object.assign(error, { batchLimit });
       batchLimits.set(blast, batchLimit);
       for (const name of ['batch.fa', 'primer-hits.tsv', 'tag-hits.tsv']) await blast.removeFile(name);
       notify({ type: 'log', text: `BLAST のメモリ不足により、1バッチを最大 ${batchLimit} リードに小分けして再試行します。検索条件は維持します。` });
+      await waitForMemory((recovery?.recoveryRound || 0) + memoryRetries);
       await processBatch(records);
       return;
     }

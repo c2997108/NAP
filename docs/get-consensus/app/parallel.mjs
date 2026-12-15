@@ -1,7 +1,7 @@
-import { isMemoryAllocationError, memoryError } from './memory.mjs';
+import { isMemoryAllocationError, memoryError, memoryRetryDelay } from './memory.mjs';
 
 /** Bounded jobs, ordered output, and optional shared adaptive memory budget. */
-export async function mapParallel(items, limit, task, { signal, onState = () => {}, budget, priority = () => 0, selectNext, onMemoryPressure = () => {}, retryDelay = 250 } = {}) {
+export async function mapParallel(items, limit, task, { signal, onState = () => {}, budget, priority = () => 0, selectNext, onMemoryPressure = () => {}, retryDelay } = {}) {
   if (!Number.isInteger(limit) || limit < 1) throw new Error('Parallel limit must be a positive integer.');
   signal?.throwIfAborted();
   const controller = new AbortController(), active = new Set(), results = new Array(items.length), retries = new Map(), serialRetries = new Set();
@@ -43,13 +43,17 @@ export async function mapParallel(items, limit, task, { signal, onState = () => 
             const attempt = (retries.get(index) || 0) + 1;
             // Drain jobs already running at the larger limit; retry only the
             // failed job. A single job is retried once after its worker closes.
-            if (budget && isMemoryAllocationError(error) && attempt <= 5 && !(launchedLimit === 1 && serialRetries.has(index))) {
+            if (budget && isMemoryAllocationError(error) && !(launchedLimit === 1 && serialRetries.has(index))) {
               const previous = capacity();
-              if (previous === launchedLimit) budget.limit = Math.max(1, Math.floor(previous / 2));
+              if (previous === launchedLimit) {
+                budget.limit = Math.max(1, Math.floor(previous / 2));
+                budget.recoveryRound = (budget.recoveryRound || 0) + 1;
+              }
               budget.memoryRetries++; retries.set(index, attempt); pending.unshift(index);
               if (launchedLimit === 1) serialRetries.add(index);
-              readyAt = Date.now() + retryDelay;
-              onMemoryPressure({ index, previous, limit: capacity(), attempt, error }); report();
+              const delay = retryDelay ?? memoryRetryDelay(budget.recoveryRound || 1);
+              readyAt = Date.now() + delay;
+              onMemoryPressure({ index, previous, limit: capacity(), attempt, delay, error }); report();
             } else fail(isMemoryAllocationError(error) ? memoryError(error) : error);
           }).catch(fail).finally(pump);
         }

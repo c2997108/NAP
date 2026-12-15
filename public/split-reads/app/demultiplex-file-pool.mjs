@@ -2,7 +2,7 @@ import { mapParallel } from '../../get-consensus/app/parallel.mjs';
 
 // Reuse BLAST slots between files; release failed and surplus slots before
 // retrying. Outputs remain indexed by the original input order.
-export async function runFilePool({ files, concurrency, createSlot, prepareJob = () => {}, jobPriority = file => file.size, adaptive, includeFiles = true, onJobProgress = () => {}, onProgress = () => {}, onMemoryPressure = () => {}, retryDelay = 250, now = () => performance.now() }) {
+export async function runFilePool({ files, concurrency, createSlot, prepareJob = () => {}, jobPriority = file => file.size, adaptive, includeFiles = true, onJobProgress = () => {}, onProgress = () => {}, onMemoryPressure = () => {}, retryDelay, now = () => performance.now() }) {
   if (!files.length) throw new Error('FASTQ または FASTQ.gz を選択してください。');
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error('同時処理ファイル数は1以上の整数にしてください。');
   const limit = adaptive ? concurrency : Math.min(concurrency, files.length), started = now(), slots = new Set(), idle = [];
@@ -24,7 +24,12 @@ export async function runFilePool({ files, concurrency, createSlot, prepareJob =
       segments: states.reduce((sum, file) => sum + file.segments, 0), batches: states.reduce((sum, file) => sum + file.batches, 0), files: snapshot() });
   };
   const closing = [];
-  const close = slot => { if (slots.delete(slot)) closing.push(slot.dispose()); };
+  const close = slot => {
+    if (!slots.delete(slot)) return;
+    const pending = slot.dispose();
+    closing.push(pending);
+    return pending;
+  };
   try {
     const results = await mapParallel(files, limit, async (file, index, signal, enqueue) => {
       const state = states[index] ??= newState(file, index);
@@ -48,7 +53,7 @@ export async function runFilePool({ files, concurrency, createSlot, prepareJob =
             for (const key of ['countedReads', 'scanConsumed', 'consumed', 'totalReads', 'assignedReads', 'segments', 'batches']) if (message[key] !== undefined) state[key] = Math.max(state[key], message[key]);
             onJobProgress(state);
             emit(`${state.name}: ${message.stage}`);
-          });
+          }, undefined, { concurrency: budget.limit, batchLimit: budget.batchLimit, recoveryRound: budget.recoveryRound });
         }
         Object.assign(state, { state: 'complete', phase: 'complete', stage: '完了', inputReads: result.summary.totalReads, consumed: state.size, totalReads: result.summary.totalReads, assignedReads: result.summary.assignedReads, segments: result.summary.segments, batches: result.summary.batches, endedMs: now() - started });
         onJobProgress(state);
@@ -58,7 +63,8 @@ export async function runFilePool({ files, concurrency, createSlot, prepareJob =
         if (!includeFiles) delete states[index];
         return result;
       } catch (error) {
-        if (slot) close(slot);
+        if (error.batchLimit) budget.batchLimit = Math.min(budget.batchLimit ?? Infinity, error.batchLimit);
+        if (slot) await close(slot);
         state.state = 'error'; state.phase = 'error'; state.stage = error.message || String(error); state.endedMs = now() - started;
         onJobProgress(state);
         emit(`${state.name}: エラー`);

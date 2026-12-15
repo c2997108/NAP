@@ -1,4 +1,4 @@
-import { memoryBudget } from './parallel-settings.mjs';
+import { automaticBudgetDescription, memoryBudget } from './parallel-settings.mjs';
 
 const MiB = 1024 ** 2, GiB = 1024 ** 3;
 const validBytes = value => Number.isFinite(value) && value >= 0;
@@ -77,8 +77,7 @@ export function startMemoryMonitor({ elements = [], getResults, getWorkers = () 
       text('memory-heap-detail', heap ? `現在の使用量：${formatMemory(heap.used)}。上限までの差：${formatMemory(heap.headroom)}。確保済み：${formatMemory(heap.allocated)}。実際に確保できる量の保証ではありません。`
         : 'JavaScriptヒープの情報を取得できません。');
       text('memory-auto-budget', formatMemory(budget.budgetMB * MiB));
-      text('memory-budget-detail', budget.deviceMemoryGB === null ? '端末RAMの概算が取得できない場合の既定値です。'
-        : `ブラウザーのRAM概算 ${formatMemory(budget.deviceMemoryGB * GiB)} の25%。空きRAMの実測値ではありません。`);
+      text('memory-budget-detail', automaticBudgetDescription(budget));
       text('memory-results', formatMemory(results.reduce((sum, stage) => sum + stage.bytes, 0)));
       text('memory-results-detail', results.map(stage => `${stage.name}：${formatMemory(stage.bytes)}`).join(' / '));
       text('memory-updated', updated);

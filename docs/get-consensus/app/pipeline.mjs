@@ -12,7 +12,7 @@ import { ConsensusSamples } from './sample-client.mjs';
 import { fileParallelPlan } from '../../shared/parallel-settings.mjs';
 import { resultBytes } from '../../shared/result-memory.mjs';
 import { toolScope } from './tool-scope.mjs';
-import { isMemoryAllocationError } from './memory.mjs';
+import { isMemoryAllocationError, waitForMemory } from './memory.mjs';
 import { clusterAbundance, RAW_COUNT_TABLE, CLUSTERED_COUNT_TABLE } from './abundance-clustering.mjs';
 export const defaults={firstIdentity:.97,minReadQuality:DEFAULT_MIN_READ_QUALITY,minReads:3,maxReads:30,secondIdentity:.99,allIdentity:1,blastIdentity:.9,minBitscore:200,minDepth:30,batchSize:300,abundanceMinIdentity:90,abundanceMinPValue:.01,parallelMode:'auto',parallelSamples:8,strand:'plus',adjustDirection:false,haplotypes:true};
 export function validateOptions(options={}) {
@@ -52,15 +52,18 @@ export class ConsensusPipeline {
         };
         return mapParallel(groups,schedule ? alignmentConcurrency : 1,async(group,index,taskSignal)=>{
           const warnings=[];
-          const work=(alignmentSignal=taskSignal)=>makeAlignment(group,(records,offset=0)=>align(records,p=>{
+          const work=(alignmentSignal=taskSignal,retrySlot)=>makeAlignment(group,(records,offset=0)=>align(records,p=>{
             step(stage,recordProgress(index,(offset+p.fraction)/passes),`${label} ${index+1}/${groups.length} · MAFFT ${p.command} ${p.completedSteps}/${p.totalSteps??'?'}`);
-          },{signal:alignmentSignal,warnings}));
+          },{signal:alignmentSignal,warnings,retrySlot}));
           const result=schedule ? await schedule(work,taskSignal,'mafft') : await work();
           taskSignal.throwIfAborted();
           completed++;
           step(stage,recordProgress(index,1),`${completed}/${groups.length} ${label}完了`,stage==='aligning' ? {completedClusters:completed} : {});
           return {result,warnings};
-        },{signal}).finally(()=>this.tools.releaseMafftWorkers?.());
+        },{signal,budget:{limit:alignmentConcurrency},onMemoryPressure:({limit})=>{
+          this.tools.disableMafftReuse?.();
+          warn(`メモリー不足のため MAFFT を並列上限 ${limit} で再試行します。`);
+        }}).finally(()=>this.tools.releaseMafftWorkers?.());
       };
       let ties=0;
       step('reading',0,'FASTQを読み込み');
@@ -195,7 +198,7 @@ export class ConsensusPipeline {
     const {files,warnings}=scope(workSignal),totals=new BlastTotals(o.batchSize);
     const finished=new Map(),cache=new BlastCache(cacheBytes);
     const limit=runBatch ? Math.max(1,Math.min(batchConcurrency,Math.ceil(sample.reads/o.batchSize))) : 1;
-    let batchLimit=o.batchSize,exhausted=false;
+    let batchLimit=o.batchSize,exhausted=false,splitRetries=0;
     // Bound the reorder buffer even when a slow first query is followed by
     // many all-cache-hit batches. Wait outside the shared sample slots.
     const waiting=new Set();
@@ -227,7 +230,7 @@ export class ConsensusPipeline {
 
     // Reserve a shared permit before advancing the one reader. Async iterator
     // requests are serialized, so idle lanes cannot queue full FASTQ batches.
-    const work=async (batchSignal=workSignal)=>{
+    const work=async (batchSignal=workSignal,retrySlot)=>{
       batchSignal.throwIfAborted();
       if(exhausted)return null;
       const {value,done}=await batches.next();
@@ -244,10 +247,12 @@ export class ConsensusPipeline {
           batchSignal.throwIfAborted();
           if(!isMemoryAllocationError(error))throw error;
           cache.disable();
-          onProgress({blastMemoryPressure:true});
           if(reads.length===1)throw error;
           const half=Math.ceil(reads.length/2);batchLimit=Math.min(batchLimit,half);
           warn(`メモリー不足: BLASTの${reads.length}リードを${half}リード以下に分けて再試行します。`);
+          splitRetries++;
+          if(retrySlot)await retrySlot();
+          else await waitForMemory(splitRetries,batchSignal);
           await search(reads.slice(0,half));
           await search(reads.slice(half));
         }
@@ -266,7 +271,7 @@ export class ConsensusPipeline {
           workSignal.throwIfAborted();
           if(finished.size>=2*limit)await new Promise(resolve=>waiting.add(resolve));
           workSignal.throwIfAborted();
-          const result=await (runBatch ? runBatch(work,workSignal) : work());
+          const result=await (runBatch ? runBatch(work,workSignal,'blast') : work());
           workSignal.throwIfAborted();
           if(!result)return;
           finished.set(result.start,result);
@@ -285,6 +290,7 @@ export class ConsensusPipeline {
       totals.flush();
       sample.assigned=totals.assigned;
       sample.blastReused=cache.reused;
+      sample.blastSplitRetries=splitRetries;
     } catch(error) {
       controller.abort(error);
       throw workSignal.reason;
@@ -299,17 +305,28 @@ export class ConsensusPipeline {
   async run(inputFiles,options={},signal,{retainedBytes=0}={}) {
     const o=validateOptions(options),samples=[],entries=[];
     const started=new Date().toISOString(); let commands=0, ties=0;
-    let parallel, tracker, blastBatchLimit, blastState;
+    let parallel, tracker, blastBatchLimit;
     const parallelSettings={parallelMode:o.parallelMode,parallelCount:o.parallelSamples};
     const plan=fileParallelPlan(parallelSettings,inputFiles||[],{readsInMemory:true,retainedBytes},this.environment);
     let alignmentLimit=fileParallelPlan(parallelSettings,inputFiles||[],{readsInMemory:true,retainedBytes,jobs:Infinity},this.environment).limit;
     const concurrency={...plan,samplePeak:0,blastPeak:0,alignmentLimit,alignmentPeak:0,mappingPeak:0,blastBatchPeak:0,blastBatchReductions:0};
-    // MAFFT and minimap2 may overlap across FASTQs. Both draw on one budget.
+    const analysisBudget={limit:plan.limit,memoryRetries:0},blastBudget={memoryRetries:0};
+    // The CPU pool is shared by overlapping samples, but each tool backs off
+    // independently. A failed sample must not throttle a later, unrelated pool.
+    const toolPressure=({kind,previous,limit,delay})=>{
+      if(kind==='blast'){
+        blastBatchLimit=limit;
+        blastBudget.limit=Math.min(blastBudget.limit,limit);
+        if(previous>limit)concurrency.blastBatchReductions++;
+      }
+      const message=`メモリー不足: ${kind} の同時処理上限 ${previous} → ${limit}。${delay/1000} 秒後に再試行します。`;
+      warnings.push(message);emit(message);
+    };
     const alignmentSlots=new SampleSlots(()=>{
       concurrency.alignmentPeak=Math.max(concurrency.alignmentPeak,alignmentSlots.activeFor('mafft'));
       concurrency.mappingPeak=Math.max(concurrency.mappingPeak,alignmentSlots.activeFor('minimap2'));
-    });
-    const blastSlots=new SampleSlots(active=>{concurrency.blastBatchPeak=Math.max(concurrency.blastBatchPeak,active);});
+    },toolPressure);
+    const blastSlots=new SampleSlots(active=>{concurrency.blastBatchPeak=Math.max(concurrency.blastBatchPeak,active);},toolPressure);
     // Each sample owns its kept outputs; merge in input order after the
     // barrier so worker completion order never changes consensus selection.
     const scope=(label='',signal)=>toolScope(this.tools,{label,signal,options:o,onCommand:()=>{commands++;},onProgress:p=>this.onProgress({
@@ -333,42 +350,29 @@ export class ConsensusPipeline {
       parallel={phase,activeSamples:state.active.map(i=>list[i].name),completed:state.completed,total:state.total,limit:state.limit,requestedLimit:state.requestedLimit,memoryRetries:state.memoryRetries};
       concurrency[metric]=Math.max(concurrency[metric],state.active.length);
       if(metric==='samplePeak') alignmentSlots.setCapacity(alignmentLimit,reservedSlots(state));
-      else { blastState=state; blastSlots.setCapacity(blastBatchLimit,reservedSlots(state)); }
+      else blastSlots.setCapacity(blastBatchLimit,reservedSlots(state));
       emit(`${phase}: ${state.completed} / ${state.total} サンプル完了（同時実行上限 ${state.limit}）`);
     };
-    const budget={limit:plan.limit,memoryRetries:0};
     const sampleProgress=(name,p)=>{
       if(p.command)commands++;
-      if(p.blastMemoryPressure && blastBatchLimit>1 && blastSlots.active>1 && blastSlots.active<=blastBatchLimit) {
-        const previous=blastBatchLimit;
-        blastBatchLimit=Math.max(1,Math.floor(previous/2));
-        budget.limit=Math.min(budget.limit,blastBatchLimit);
-        concurrency.blastBatchReductions++;
-        blastSlots.setCapacity(blastBatchLimit,reservedSlots(blastState));
-        const message=`メモリー不足: BLASTの同時バッチ数を ${previous} → ${blastBatchLimit} に減らしました。`;
-        warnings.push(message);emit(message);
-      }
       if(p.step){const {stage,fraction,detail,extra}=p.step;tracker.update(name,stage,fraction,detail,extra);}
       if(p.message)emit(p.message);
     };
-    const poolOptions=(phase,list,metric)=>({signal,budget,priority:job=>job.file.size,onState:progress(phase,list,metric),onMemoryPressure:p=>{
-      concurrency.memoryRetries=budget.memoryRetries;concurrency.effectiveLimit=p.limit;
-      if(metric==='samplePeak') alignmentLimit=Math.min(alignmentLimit,p.limit);
-      else blastBatchLimit=Math.min(blastBatchLimit,p.limit);
-      const message=`メモリー不足: 同時処理上限 ${p.previous} → ${p.limit}。${list[p.index].name} を再試行します。`;
+    const poolOptions=(phase,list,metric,budget)=>({signal,budget,priority:job=>job.file.size,onState:progress(phase,list,metric),onMemoryPressure:p=>{
+      if(metric==='blastPeak') blastBatchLimit=Math.min(blastBatchLimit,p.limit);
+      const message=`メモリー不足: ${phase} の同時処理上限 ${p.previous} → ${p.limit}。${p.delay/1000} 秒後に ${list[p.index].name} を再試行します。`;
       warnings.push(message);emit(message);
     }});
     emit(`CPU ${plan.cores} 論理コア / ${o.parallelMode==='auto'?'自動':'手動'}の指定 ${plan.requested} / 推定メモリー予算 ${plan.memoryBudgetMB} MiB`);
     emit(`${jobs.length} FASTQ を最大 ${concurrency.limit} サンプルずつ並列実行`);
     let bufferedOutputs=0;
-    const reserveOutputs=(bytes,settings={readsInMemory:true})=>{
-      const next=fileParallelPlan(parallelSettings,inputFiles,{jobs:settings.readsInMemory?Infinity:inputFiles.length,...settings,retainedBytes:retainedBytes+bytes},this.environment);
-      if(settings.readsInMemory) alignmentLimit=Math.min(alignmentLimit,next.limit);
-      if(next.limit<budget.limit) {
-        const message=`保存済み結果のメモリーを考慮して、同時処理上限 ${budget.limit} → ${next.limit} に調整しました。`;
-        budget.limit=next.limit;warnings.push(message);emit(message);
+    const reserveOutputs=bytes=>{
+      const next=fileParallelPlan(parallelSettings,inputFiles,{jobs:Infinity,readsInMemory:true,retainedBytes:retainedBytes+bytes},this.environment);
+      alignmentLimit=Math.min(alignmentLimit,next.limit);
+      if(next.limit<analysisBudget.limit) {
+        const message=`保存済み結果のメモリーを考慮して、同時処理上限 ${analysisBudget.limit} → ${next.limit} に調整しました。`;
+        analysisBudget.limit=next.limit;warnings.push(message);emit(message);
       }
-      return next;
     };
     const processed=await mapParallel(jobs,plan.limit,async(job,index,signal)=>{
       const result=await this.sampleJobs.run('analysis',{job,options:o,alignmentConcurrency:alignmentLimit},{
@@ -376,7 +380,11 @@ export class ConsensusPipeline {
       });
       bufferedOutputs+=resultBytes(result.local.files);reserveOutputs(bufferedOutputs);
       return result;
-    },poolOptions('サンプル解析',jobs,'samplePeak'));
+    },poolOptions('サンプル解析',jobs,'samplePeak',analysisBudget));
+    concurrency.effectiveLimit=analysisBudget.limit;
+    concurrency.analysisRetries=analysisBudget.memoryRetries;
+    concurrency.alignmentEffectiveLimit=alignmentSlots.limitFor('mafft');
+    concurrency.mappingEffectiveLimit=alignmentSlots.limitFor('minimap2');
     concurrency.analysisOutputMB=Math.ceil(bufferedOutputs/1024/1024);
     parallel=undefined;
     for(const result of processed) {merge(result.local);samples.push(result.sample);entries.push(...result.entries);ties+=result.ties;}
@@ -412,15 +420,19 @@ export class ConsensusPipeline {
       const referenceBytes=Object.values(dbFiles).reduce((total,bytes)=>total+bytes.byteLength,0);
       const totalBatches=samples.reduce((total,sample)=>total+Math.ceil(sample.reads/o.batchSize),0);
       const largestBatchBases=samples.reduce((max,sample)=>Math.max(max,(sample.maxReadLength||0)*Math.min(sample.reads,o.batchSize)),0);
-      const blastPlan=reserveOutputs(resultBytes(files),{readsInMemory:false,referenceBytes,jobs:totalBatches,workingBytes:largestBatchBases*24+BLAST_CACHE_BYTES});
+      const blastPlan=fileParallelPlan(parallelSettings,inputFiles,{retainedBytes:retainedBytes+resultBytes(files),
+        referenceBytes,jobs:totalBatches,workingBytes:largestBatchBases*24+BLAST_CACHE_BYTES},this.environment);
       concurrency.blastMemory=blastPlan;
-      blastBatchLimit=budget.memoryRetries ? Math.min(blastPlan.limit,budget.limit) : blastPlan.limit;
+      blastBatchLimit=blastPlan.limit;
+      blastBudget.limit=Math.min(samples.length,blastBatchLimit);
       concurrency.blastBatchLimit=blastBatchLimit;
       emit(`BLASTのリードバッチを最大 ${blastBatchLimit} 件同時に検索`);
       const blastJobs=samples.map((sample,index)=>({...jobs[index],sample,dbFiles}));
-      const searched=await mapParallel(blastJobs,plan.limit,(job,index,signal)=>this.sampleJobs.run('blast',{
+      const searched=await mapParallel(blastJobs,blastBudget.limit,(job,index,signal)=>this.sampleJobs.run('blast',{
         job,options:o,batchConcurrency:blastBatchLimit,
-      },{signal,onProgress:p=>sampleProgress(job.name,p),slots:blastSlots.forSample()}),poolOptions('BLAST 集計',blastJobs,'blastPeak'));
+      },{signal,onProgress:p=>sampleProgress(job.name,p),slots:blastSlots.forSample()}),poolOptions('BLAST 集計',blastJobs,'blastPeak',blastBudget));
+      concurrency.blastSampleEffectiveLimit=blastBudget.limit;
+      concurrency.blastSampleRetries=blastBudget.memoryRetries;
       concurrency.blastBatchEffectiveLimit=blastBatchLimit;
       parallel=undefined;
       for(const result of searched) {
@@ -448,7 +460,7 @@ export class ConsensusPipeline {
     const clusterPlan=fileParallelPlan({parallelMode:o.parallelMode,parallelCount:o.parallelSamples},[],{
       jobs:Math.max(1,rawRows.length-1),workingBytes:longest*(3*4+3*8+2),retainedBytes:retainedBytes+resultBytes(files),
     },this.environment);
-    const clusterLimit=budget.memoryRetries ? Math.min(clusterPlan.limit,budget.limit) : clusterPlan.limit;
+    const clusterLimit=clusterPlan.limit;
     const warnClustering=message=>{warnings.push(message);emit(message);};
     if(names.length>1) {
       onClusterProgress(0,rawRows.length);
@@ -465,7 +477,7 @@ export class ConsensusPipeline {
       onClusterProgress(rawRows.length,rawRows.length);
       emit(`出現パターンで統合: ${rawRows.length} → ${rows.length} 配列（正確検定 ${abundanceClustering.exactTests} 件、モンテカルロ法 ${abundanceClustering.simulatedTests} 件）`);
     } else files.set(CLUSTERED_COUNT_TABLE,files.get(RAW_COUNT_TABLE));
-    concurrency.effectiveLimit=Math.min(budget.limit,inputFiles.length);concurrency.memoryRetries=budget.memoryRetries;
+    concurrency.memoryRetries=analysisBudget.memoryRetries+blastBudget.memoryRetries;
     const manifest={started,finished:new Date().toISOString(),options:o,concurrency,samples,commands,consensuses:entries.length,representatives:representatives.length,abundanceClustering,consensusTiedColumns:ties,warnings,
       versions:{mafft:'7.525',vsearch:'2.29.3','cd-hit':'4.8.1',minimap2:'2.28',samtools:'1.17',htslib:'1.17',varscan:'2.4.6 JavaScript port',blastn:'2.16.0+'},
       upstream:'https://github.com/c2997108/OpenPortablePipeline/blob/53c159aeedff6038f0fe5ab032bdd4f064067483/PortablePipeline/scripts/nanopore~get-consensus',

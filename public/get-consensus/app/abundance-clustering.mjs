@@ -3,6 +3,7 @@ import { encodeSequence } from './global-identity.mjs';
 import { compareAbundance } from './abundance-comparison.mjs';
 import { AbundancePool } from './abundance-pool.mjs';
 import { mapParallel } from './parallel.mjs';
+import { isMemoryAllocationError } from './memory.mjs';
 
 export const RAW_COUNT_TABLE = 'all.cnt.seq.qual.txt';
 export const CLUSTERED_COUNT_TABLE = 'all.cnt.seq.qual.clust.txt';
@@ -158,10 +159,12 @@ export async function clusterAbundance(rows, samples, {
         if (taskSignal.aborted) cancel();
         try {
           entry.result = await runOnWorker(workerPool, next, candidate, controller.signal);
-        } catch {
-          // This pair may never be needed. Any surviving failed pair will
-          // be compared through the normal queue when its turn arrives.
+        } catch (error) {
           nextLookahead.entries.delete(candidate);
+          // A speculative job can exhaust the same worker pool as a required
+          // one. Recheck membership above on retry, since it may be absorbed.
+          if (!controller.signal.aborted && isMemoryAllocationError(error)) throw error;
+          // Other speculative failures can wait until this pair is required.
         } finally {
           taskSignal.removeEventListener('abort', cancel);
         }

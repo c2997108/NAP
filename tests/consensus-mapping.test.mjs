@@ -90,3 +90,25 @@ test('minimap2 and MAFFT share spare slots and report activity separately', () =
   a.close();
   assert.equal(slots.active, 0);
 });
+test('simultaneous MAFFT failures halve only MAFFT, including jobs from other samples', async () => {
+  const reductions=[],slots=new SampleSlots(()=>{},p=>reductions.push(p));
+  slots.setCapacity(4,2);
+  const a=slots.forSample(),b=slots.forSample(),granted=[];
+  a.request(0,()=>{},'mafft'); b.request(0,()=>{},'mafft');
+  a.release(0,true); b.release(0,true);
+  assert.deepEqual(reductions,[{kind:'mafft',previous:4,limit:2,delay:1000}]);
+  a.request(1,()=>granted.push(1),'mafft');
+  assert.deepEqual(granted,[]);
+  for(let i=2;i<=4;i++) b.request(i,()=>granted.push(i),'minimap2');
+  assert.deepEqual(granted,[2,3,4]);
+  assert.equal(slots.limitFor('minimap2'),4);
+  b.close();
+  slots.setCapacity(4,1);
+  a.request(5,()=>granted.push(5),'mafft'); a.request(6,()=>granted.push(6),'mafft');
+  await sleep(1050);
+  assert.deepEqual(granted,[2,3,4,1,5]);
+  a.release(1,true);
+  assert.deepEqual(reductions.at(-1),{kind:'mafft',previous:2,limit:1,delay:2000});
+  a.close();
+  assert.equal(slots.active,0);
+});

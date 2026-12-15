@@ -29,7 +29,9 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
   const initialWidth = initialPlan.limit, requested = initialPlan.requested;
   const batches = queryGroups(table.rows, o.batchSize, initialWidth), totalQueryBases = batches.reduce((sum, batch) => sum + batch.bases, 0);
   const maxQueryBases = batches.reduce((max, batch) => Math.max(max, batch.bases), 0);
-  const budget = { limit: requested, memoryRetries: 0 };
+  // All reference volumes belong to one search. The internal control uses a
+  // different database and starts with its own limits after that search ends.
+  const referenceBudget = { limit: requested, memoryRetries: 0 };
   const concurrency = { requested, parallelMode: initialPlan.parallelMode, cores: initialPlan.cores, processorSource: initialPlan.processorSource, peak: 0, finalLimit: 1, memoryRetries: 0, sharedReference: false };
   let completedBases = 0;
   let info, manifest, taxonomyFile = input.pathFile, shards, source, completed = 0;
@@ -73,7 +75,7 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
   function startLookahead(nextShard, plan) {
     if (!allowLookahead || !nextShard?.files.some(spec => spec.compression === 'gzip')) return;
     signal?.throwIfAborted();
-    const workers = Math.min(plan.limit, budget.limit);
+    const workers = Math.min(plan.limit, referenceBudget.limit);
     const spareBytes = (plan.budgetMB - plan.reservedMB - workers * plan.estimatedWorkerMB) * 1024 * 1024;
     if (referenceWorkingBytes(nextShard) > spareBytes) return;
     const job = lookahead = { controller: new AbortController() };
@@ -82,7 +84,7 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
       if (!job.controller.signal.aborted) job.db = db;
     }, error => { job.error = error; });
   }
-  async function search(db, name, args, consume, phase, detail, subjects, plan = searchPlan(db)) {
+  async function search(db, name, args, consume, phase, detail, subjects, plan = searchPlan(db), budget = referenceBudget) {
     const limit = Math.min(plan.limit, budget.limit);
     Object.assign(concurrency, { finalLimit: limit, memoryMode: plan.mode, budgetSource: plan.source, deviceMemoryGB: plan.deviceMemoryGB, memoryBudgetMB: plan.budgetMB,
       retainedResultMB: plan.retainedResultMB, estimatedWorkerMB: Math.max(concurrency.estimatedWorkerMB || 0, plan.estimatedWorkerMB), reservedMB: Math.max(concurrency.reservedMB || 0, plan.reservedMB) });
@@ -108,9 +110,11 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
         `${detail} · ${completedRows}/${table.rows.length} 配列完了 · 同時 ${state.active.length}/${state.limit} グループ（${initialPlan.parallelMode === 'auto' ? 'CPUから自動' : '指定'} ${requested}）${preparation}`);
     }, onMemoryPressure: state => {
       stopLookaheadForMemory();
-      concurrency.memoryRetries = budget.memoryRetries;
+      concurrency.memoryRetries++;
       warnings.push(`メモリー不足のため並列検索を${state.previous}から${state.limit}グループへ減らし、失敗したグループを再試行しました。`);
     } });
+    const key = budget === referenceBudget ? 'reference' : 'control';
+    concurrency[key] = { initialLimit: concurrency[key]?.initialLimit ?? limit, finalLimit: concurrency.finalLimit, memoryRetries: budget.memoryRetries };
   }
   signal?.addEventListener('abort', abortLookahead, { once: true });
   try {
@@ -158,7 +162,8 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
   if (o.internalControl) {
     progress(.96, '内部コントロールを検索', '一致率80%以上・アラインメント長60 bp以上');
     const db = await run('makeblastdb', ['-in','control.fa','-out','control','-dbtype','nucl','-blastdb_version','4'], { files: { 'control.fa': `>internalcontrol\n${o.internalControl}\n` }, outputs: ['control.nhr','control.nin','control.nsq'] });
-    await search(db, 'control', [], hits => { for (const hit of hits) controls.push(hit); }, '内部コントロールを検索', '一致率80%以上・アラインメント長60 bp以上');
+    await search(db, 'control', [], hits => { for (const hit of hits) controls.push(hit); }, '内部コントロールを検索', '一致率80%以上・アラインメント長60 bp以上',
+      undefined, searchPlan(db), { limit: requested, memoryRetries: 0 });
     controls.sort((a,b) => Number(a.query.slice(1)) - Number(b.query.slice(1)));
   }
   const result = annotate(table, filtered, taxonomy, controls);

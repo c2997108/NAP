@@ -54,9 +54,10 @@ test('abundance progress reports active workers and completed comparisons during
   assert.equal(await result.decisions.text(), await baseline.decisions.text());
 });
 
-for (const [name, counts, reused] of [
+for (const [name, counts, reused, failAhead] of [
   ['discards speculative results for absorbed rows', [[20, 20], [12, 12], [10, 10]], false],
   ['reuses speculative results for surviving rows', [[20, 0], [0, 12], [0, 10]], true],
+  ['backs off on speculative allocation failure and skips absorbed rows on retry', [[20, 20], [12, 12], [10, 10]], false, true],
 ]) {
   test(`abundance clustering ${name}`, async t => {
     const rows = counts.map((rowCounts, index) => ({ id: String(index), seq: 'ACGT'.repeat(20), counts: rowCounts }));
@@ -72,6 +73,11 @@ for (const [name, counts, reused] of [
         const pair = `${payload.representativeIndex}:${payload.candidateIndex}`;
         started.push(pair);
         const compare = async () => {
+          if (failAhead && pair === '1:2') {
+            this.onmessage?.({ data: { error: {message:'Array buffer allocation failed'} } });
+            queueMicrotask(releaseFirst);
+            return;
+          }
           const result = await compareAbundance(payload);
           completed.push(pair);
           this.onmessage?.({ data: { result } });
@@ -90,7 +96,11 @@ for (const [name, counts, reused] of [
     const result = await clusterAbundance(rows, 2, { ...options, parallelLimit: 2 });
     const decisions = await result.decisions.text();
     assert.deepEqual(started, ['0:1', '0:2', '1:2']);
-    assert.ok(completed.indexOf('1:2') < completed.indexOf('0:1'));
+    if (failAhead) {
+      assert.equal(result.execution.memoryRetries,1);
+      assert.equal(result.execution.effectiveLimit,1);
+      assert.equal(completed.includes('1:2'),false);
+    } else assert.ok(completed.indexOf('1:2') < completed.indexOf('0:1'));
     assert.equal(decisions.includes('\n1\t2\t'), reused);
     assert.equal(decisions, await baseline.decisions.text());
     assert.deepEqual(result.summary, baseline.summary);

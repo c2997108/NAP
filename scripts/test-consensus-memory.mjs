@@ -24,12 +24,26 @@ const workerSources = new Map(await Promise.all(['app/pipeline-worker.mjs', 'app
   return [pathname, audit + await readFile(new URL('../public' + pathname, import.meta.url), 'utf8')];
 })));
 const runtime = await readFile(new URL('../public/get-consensus/wasm/vsearch.mjs', import.meta.url), 'utf8');
-let allocationFailures = 0;
+let allocationFailures = 0, failNestedTools = false;
 const server = createServer(), staticHandler = server.listeners('request')[0];
 server.removeListener('request', staticHandler);
 server.on('request', (req, res) => {
   const pathname = new URL(req.url, 'http://localhost').pathname;
   let body = workerSources.get(pathname);
+  if (failNestedTools && pathname === '/get-consensus/app/sample-worker.mjs') {
+    // Force one failure per tool in one sample, with real slot messages and
+    // successful WASM retries. Disable reuse of duplicate queries for that batch.
+    body = body.replace('const schedule = data.scheduledWork', `
+      if (data.job.name === 'sample000') {
+        const method = data.kind === 'analysis' ? 'align' : 'run';
+        const original = pipeline.tools[method].bind(pipeline.tools);
+        pipeline.tools[method] = async () => {
+          pipeline.tools[method] = original;
+          throw Error('Array buffer allocation failed');
+        };
+      }
+      const schedule = data.scheduledWork`).replace('runBatch: schedule,', 'runBatch: schedule, cacheBytes: 0,');
+  }
   // Serve the test-only exception directly: Playwright interception can stall
   // module requests while short-lived workers are being disposed.
   if (pathname === '/get-consensus/wasm/vsearch.mjs' && allocationFailures > 0) {
@@ -106,7 +120,8 @@ try {
       } }).run(files, { parallelSamples: limit, maxReads: 3, minReads: 3, haplotypes: false });
       const science = JSON.stringify({ rows: result.rows, samples: result.samples, entries: result.entries.map(({ id, seq, qual, count }) => ({ id, seq, qual, count })) });
       const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(science)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
-      return { elapsedMs: performance.now() - start, hash, states, manifest: result.manifest, sequences: result.rows.map(row => row.seq).sort() };
+      const table = await result.files.get('all.cnt.seq.qual.clust.txt').text();
+      return { elapsedMs: performance.now() - start, hash, table, states, manifest: result.manifest, sequences: result.rows.map(row => row.seq).sort() };
     }, { count, limit, sequences: expected.samples.map(sample => sample.sequence), quality });
     const after = await cdp.send('SystemInfo.getProcessInfo');
     report.cpuSeconds = after.processInfo.reduce((sum, process) => sum + process.cpuTime - (before.processInfo.find(old => old.id === process.id)?.cpuTime || 0), 0);
@@ -127,10 +142,25 @@ try {
   assert.equal(recovered.hash, serial.hash);
   assert.ok(recovered.manifest.concurrency.memoryRetries >= 1);
   assert.ok(recovered.manifest.concurrency.effectiveLimit < 8);
+  assert.equal(recovered.manifest.concurrency.blastPeak,parallel.manifest.concurrency.blastPeak,
+    'A VSEARCH failure must not limit the independent BLAST stage');
+  assert.equal(recovered.manifest.concurrency.alignmentEffectiveLimit,parallel.manifest.concurrency.alignmentLimit);
   assert.ok(recovered.manifest.warnings.some(warning => warning.includes('メモリー不足')));
   assert.ok(recovered.states.some(state => state.limit < 8 && state.memoryRetries > 0));
   assert.equal(allocationFailures, 0);
   console.log('PASS VSEARCH allocation failure reduces concurrency, retries failed samples and preserves sequences/counts');
+
+  failNestedTools = true;
+  const nested = await run(8, 8);
+  failNestedTools = false;
+  const limits = nested.manifest.concurrency;
+  assert.equal(limits.alignmentEffectiveLimit, Math.max(1, Math.floor(limits.alignmentLimit/2)));
+  assert.equal(limits.mappingEffectiveLimit, limits.alignmentLimit);
+  assert.equal(limits.blastBatchLimit, parallel.manifest.concurrency.blastBatchLimit);
+  assert.equal(limits.blastBatchEffectiveLimit, Math.max(1, Math.floor(limits.blastBatchLimit/2)));
+  assert.equal(nested.manifest.samples[0].blastSplitRetries, 1);
+  assert.equal(nested.table,serial.table);
+  console.log('PASS MAFFT and BLAST back off independently across samples and preserve the serial table');
 
   const qualitySerial = await run(4, 1, true), qualityParallel = await run(4, 4, true);
   assert.equal(qualityParallel.hash, qualitySerial.hash);

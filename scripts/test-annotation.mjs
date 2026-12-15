@@ -66,7 +66,7 @@ try {
   assert.ok(consensus && annotation && names);assert.equal(await page.getByRole('tab').count(),4);
   assert.equal(await page.locator('#transfer-annotation').isDisabled(),true);
   assert.equal(await names.locator('#names-demo').isEnabled({timeout:10000}),true,'Sample input is available before running earlier stages');
-  const autoBudget=await annotation.evaluate(()=>Number.isFinite(navigator.deviceMemory)&&navigator.deviceMemory>0?Math.max(1,Math.floor(navigator.deviceMemory*256)):512);
+  const autoBudget=await annotation.evaluate(()=>Number.isFinite(navigator.deviceMemory)&&navigator.deviceMemory>0?Math.max(1,Math.floor(navigator.deviceMemory*(navigator.deviceMemory<=2?256:512))):4096);
   const autoParallel=await annotation.evaluate(()=>Number.isFinite(navigator.hardwareConcurrency)&&navigator.hardwareConcurrency>0?Math.max(1,Math.floor(navigator.hardwareConcurrency)):2);
   assert.equal(await annotation.locator('#memory-mode').inputValue(),'auto');
   assert.equal(Number(await annotation.locator('#memory-budget').inputValue()),autoBudget);
@@ -156,8 +156,11 @@ try {
   injectedClient=injected;
   await annotation.locator('#start').click();await finished();
   assert.deepEqual(await comparable(),parallelFiles,'Simulated allocation failure retries produce identical real WASM classifications/counts');
-  assert.equal(await annotation.evaluate(()=>window.napAnnotation.result.manifest.execution.concurrency.memoryRetries),1);
-  assert.equal(await annotation.evaluate(()=>window.napAnnotation.result.manifest.execution.concurrency.finalLimit),1);
+  const recovered = await annotation.evaluate(()=>window.napAnnotation.result.manifest.execution.concurrency);
+  assert.equal(recovered.memoryRetries,1);
+  assert.deepEqual(recovered.reference,{initialLimit:2,finalLimit:1,memoryRetries:1});
+  assert.deepEqual(recovered.control,{initialLimit:2,finalLimit:2,memoryRetries:0});
+  assert.equal(recovered.finalLimit,2);
   injectedClient=undefined;
   console.log('PASS concurrent native BLAST with shared immutable DB, sequential result equality and memory-failure reduction/retry');
   assert.match(await annotation.locator('#table-file').getAttribute('accept'),/\.xlsx/i);

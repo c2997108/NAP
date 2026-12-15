@@ -7,7 +7,7 @@ export class FileProcessingSlot {
       if (data.type === 'log') { onLog(this.fileName ? `[${this.fileName}] ${data.text}` : data.text); return; }
       const pending = this.pending.get(data.id); if (!pending) return;
       this.pending.delete(data.id);
-      if (data.error) pending.reject(new Error(data.error)); else pending.resolve(data.result);
+      if (data.error) pending.reject(Object.assign(new Error(data.error), { batchLimit: data.batchLimit })); else pending.resolve(data.result);
     };
     this.worker.onerror = event => { for (const pending of this.pending.values()) pending.reject(new Error(event.message || 'ファイル Worker エラー')); this.pending.clear(); };
   }
@@ -20,7 +20,7 @@ export class FileProcessingSlot {
     });
   }
   initialize() { return this.request('initialize', this.configuration); }
-  run(file, onProgress, inputReadCount) { this.fileName = file.name; this.onProgress = onProgress; return this.request('run', { file, inputReadCount }); }
+  run(file, onProgress, inputReadCount, recovery) { this.fileName = file.name; this.onProgress = onProgress; return this.request('run', { file, inputReadCount, recovery }); }
   dispose() {
     if (this.closing) return this.closing;
     this.disposed = true;

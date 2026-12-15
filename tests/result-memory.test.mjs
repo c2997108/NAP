@@ -21,16 +21,16 @@ test('result sizes count preserved Blob artifacts; standalone and inaccessible p
 
 test('all three planners reserve previous results and lower parallelism without changing CPU request', () => {
   const env={hardwareConcurrency:8,deviceMemory:4},files=Array.from({length:8},()=>({name:'x.fq',size:1}));
-  const retainedBytes=400*1024*1024;
+  const retainedBytes=1500*1024*1024;
   for(const readsInMemory of [false,true]) {
     const ordinary=fileParallelPlan({parallelMode:'auto'},files,{readsInMemory},env);
     const retained=fileParallelPlan({parallelMode:'auto'},files,{readsInMemory,retainedBytes},env);
-    assert.equal(ordinary.limit,4); // Eight bytes of input leave just under 960 MiB.
-    assert.equal(retained.limit,2);assert.equal(retained.retainedResultMB,400);
-    assert.equal(retained.requested,8);assert.equal(retained.reservedMB-ordinary.reservedMB,400);
+    assert.equal(ordinary.limit,8);
+    assert.equal(retained.limit,2);assert.equal(retained.retainedResultMB,1500);
+    assert.equal(retained.requested,8);assert.equal(retained.reservedMB-ordinary.reservedMB,1500);
   }
   const ordinary=parallelPlan(defaults,{groups:8},env),retained=parallelPlan(defaults,{groups:8,retainedBytes},env);
-  assert.equal(ordinary.limit,5);assert.equal(retained.limit,2);assert.equal(retained.retainedResultMB,400);
+  assert.equal(ordinary.limit,8);assert.equal(retained.limit,2);assert.equal(retained.retainedResultMB,1500);
 });
 
 test('split coordinator is lazy, terminates on completion, and keeps files readable without workers', async t => {
@@ -113,8 +113,12 @@ test('growing consensus outputs reduce later sample and BLAST jobs while preserv
     return {result,starts,progress};
   };
   const serial=await run(1),parallel=await run(8);
-  assert.equal(parallel.result.manifest.concurrency.limit,4);
-  assert.ok(parallel.starts.slice(4).every(start=>start.active===1),'Queued jobs use the reduced limit after saved output grows');
+  assert.equal(parallel.result.manifest.concurrency.limit,8);
+  assert.equal(parallel.starts.at(-1).active,1,'Later jobs run serially after saved output grows');
+  parallel.starts.forEach(({active},index)=>{
+    const completed=index+1-active;
+    assert.ok(active<=Math.max(1,Math.floor((2048-64-completed*200)/192)));
+  });
   assert.equal(parallel.result.manifest.concurrency.effectiveLimit,1);
   assert.equal(parallel.result.manifest.concurrency.blastPeak,1);
   assert.equal(parallel.result.manifest.concurrency.analysisOutputMB,2400);

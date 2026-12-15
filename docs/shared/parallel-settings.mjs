@@ -1,4 +1,8 @@
 const MiB = 1024 * 1024;
+const fallbackRamGiB = 8;
+// Start at CPU capacity unless the estimated working set is unusually large.
+// Leave more headroom on devices reporting very little RAM.
+const budgetPercent = ramGiB => ramGiB <= 2 ? 25 : 50;
 
 export function cpuParallelism(options, environment = globalThis.navigator || {}) {
   const hasCores = Number.isFinite(environment.hardwareConcurrency) && environment.hardwareConcurrency > 0;
@@ -11,10 +15,18 @@ export function cpuParallelism(options, environment = globalThis.navigator || {}
 export function memoryBudget(options = {}, environment = globalThis.navigator || {}) {
   // The browser exposes approximate total RAM, not available RAM.
   const deviceMemoryGB = Number.isFinite(environment.deviceMemory) && environment.deviceMemory > 0 ? environment.deviceMemory : null;
-  const automaticBudgetMB = deviceMemoryGB === null ? 512 : Math.max(1, Math.floor(deviceMemoryGB * 256));
+  const ramGiB = deviceMemoryGB ?? fallbackRamGiB;
+  const automaticBudgetMB = Math.max(1, Math.floor(ramGiB * 1024 * budgetPercent(ramGiB) / 100));
   const mode = options.memoryMode === 'manual' ? 'manual' : 'auto';
   return { mode, budgetMB: mode === 'manual' ? options.memoryBudgetMB : automaticBudgetMB,
     automaticBudgetMB, deviceMemoryGB, source: mode === 'manual' ? 'manual' : deviceMemoryGB === null ? 'fallback' : 'device' };
+}
+
+export function automaticBudgetDescription({ deviceMemoryGB }) {
+  const estimate = deviceMemoryGB === null
+    ? `端末のRAM容量を取得できないため、${fallbackRamGiB} GiBと仮定します。`
+    : `ブラウザーが報告したRAMの概算は${deviceMemoryGB} GiBです。`;
+  return `${estimate}CPU数を上限に、推定使用量がRAMの${budgetPercent(deviceMemoryGB ?? fallbackRamGiB)}%を超える場合は並列数を抑えます。空きRAMの実測値ではありません。`;
 }
 
 export function fileParallelPlan({ parallelMode, parallelCount }, files, { readsInMemory = false, referenceBytes = 0, jobs = files.length, workingBytes = 0, retainedBytes = 0 } = {}, environment = globalThis.navigator || {}) {

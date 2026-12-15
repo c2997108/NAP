@@ -25,13 +25,26 @@ test('CPU-derived file planning respects file counts, missing hints and large/co
   assert.equal(fileParallelPlan(auto,files.slice(0,3),{},env).limit,3);
   assert.equal(fileParallelPlan({parallelMode:'manual',parallelCount:1},files,{},env).limit,1);
   assert.equal(fileParallelPlan({parallelMode:'manual',parallelCount:100},files,{},env).limit,20);
-  const fallback=fileParallelPlan(auto,files,{},{});assert.equal(fallback.requested,2);assert.equal(fallback.memoryBudgetMB,512);
-  const large=files.map(file=>({...file,size:32*MiB}));
+  const fallback=fileParallelPlan(auto,files,{},{});assert.equal(fallback.requested,2);assert.equal(fallback.limit,2);
+  const large=files.map(file=>({...file,size:80*MiB}));
   const raw=fileParallelPlan(auto,large,{readsInMemory:true},env);
   const gzip=fileParallelPlan(auto,large.map(file=>({...file,name:file.name+'.gz'})),{readsInMemory:true},env);
   assert.ok(gzip.limit<raw.limit);assert.ok(raw.limit<20);
   assert.equal(fileParallelPlan(auto,large,{},env).limit,20,'Split uses streamed batches rather than whole-file buffers');
   assert.equal(fileParallelPlan(auto,files,{}, {hardwareConcurrency:32,deviceMemory:1}).limit,1);
+});
+test('missing RAM uses an 8 GiB estimate for split and consensus without overriding CPU or input limits',()=>{
+  const auto={parallelMode:'auto'},cpu={hardwareConcurrency:16};
+  const split=fileParallelPlan(auto,files,{},cpu);
+  assert.equal(split.budgetSource,'fallback');assert.equal(split.deviceMemoryGB,null);
+  assert.equal(split.memoryBudgetMB,4096);assert.equal(split.limit,16);
+  assert.equal(fileParallelPlan(auto,files,{},{hardwareConcurrency:4}).limit,4);
+  const compressed=[{name:'sample.fastq.gz',size:1778275}],jobs={readsInMemory:true,jobs:Infinity};
+  const consensus=fileParallelPlan(auto,compressed,jobs,cpu);
+  assert.equal(consensus.limit,16);
+  assert.equal(consensus.limit,fileParallelPlan(auto,compressed,jobs,{...cpu,deviceMemory:8}).limit);
+  assert.equal(fileParallelPlan(auto,compressed,jobs,{...cpu,deviceMemory:2}).limit,1);
+  assert.equal(fileParallelPlan(auto,compressed,{...jobs,retainedBytes:3072*MiB},cpu).limit,3);
 });
 test('split pool runs 20 lanes, reuses slots and returns every file once in input order',async()=>{
   let active=0,peak=0,created=0,disposed=0;
@@ -60,6 +73,20 @@ test('split allocation retry reduces lanes and releases slots without duplicate 
   assert.equal([...attempts.values()].reduce((sum,n)=>sum+n,0),9);
   assert.deepEqual(result.results.map(r=>r.name),input.map(f=>f.name));
   assert.ok(progress.every((p,index)=>!index||p.fraction>=progress[index-1].fraction));assert.equal(progress.at(-1).fraction,1);
+});
+test('split retries with fewer workers and passes the smaller native batch size to replacement workers',async()=>{
+  const calls=[];
+  const pool=await runFilePool({files:files.slice(0,4),concurrency:4,retryDelay:0,createSlot:()=>({
+    initialize:async()=>{},dispose:async()=>{},
+    async run(file,notify,count,recovery){
+      calls.push(recovery);
+      if(calls.length===1)throw Object.assign(Error('BLAST ran out of memory'),{batchLimit:5});
+      return {summary:{totalReads:1,assignedReads:1,segments:1,batches:1}};
+    }
+  })});
+  assert.equal(pool.results.length,4);
+  assert.equal(calls.length,5);
+  assert.deepEqual(calls.at(-1),{concurrency:2,batchLimit:5,recoveryRound:1});
 });
 test('split permanent failure cancels peers and closes every processing slot before rejecting',async()=>{
   let created=0,disposed=0;const pending=new Map();

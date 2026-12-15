@@ -27,7 +27,7 @@ export class ConsensusSamples {
           }, data.slotKind);
           return;
         }
-        if (data.slotRelease !== undefined) { slots.release(data.slotRelease); return; }
+        if (data.slotRelease !== undefined) { slots.release(data.slotRelease, data.memoryPressure); return; }
         done(false); // The worker closes itself after its final reply.
         if (data.error) reject(Object.assign(new Error(data.error.message), { name: data.error.name, code: data.error.code }));
         else { data.result.local.files = receivedOutputBlobs(data.result.local.files); resolve(data.result); }

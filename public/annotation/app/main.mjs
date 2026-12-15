@@ -1,5 +1,5 @@
 import { defaults, validateOptions } from './core.mjs';
-import { memoryBudget, cpuParallelism } from './parallel.mjs';
+import { automaticBudgetDescription, memoryBudget, cpuParallelism } from '../../shared/parallel-settings.mjs';
 import { makeZipInWorker } from '../../shared/zip-client.mjs';
 import { resultBytes, retainedResultBytes } from '../../shared/result-memory.mjs';
 import { outputBlobs } from '../../shared/output-blob.mjs';
@@ -24,7 +24,7 @@ function memorySettings() {
   $('memory-budget').min = automatic ? '1' : '256';
   $('memory-budget').value = automatic ? plan.budgetMB : manualBudgetMB;
   $('memory-budget-summary').textContent = automatic
-    ? `${plan.deviceMemoryGB === null ? '端末RAM情報を取得できないため512 MiBで設定' : `RAM概算 ${plan.deviceMemoryGB} GiBの25%から自動設定`}。空きRAMの実測値ではありません。不足時は並列数を減らします。`
+    ? `${automaticBudgetDescription(plan)}不足時は並列数を減らします。`
     : '手動の予算で並列数を調整します。実メモリーの上限を保証する値ではありません。不足時は並列数を減らします。';
 }
 function parallelSettings() {

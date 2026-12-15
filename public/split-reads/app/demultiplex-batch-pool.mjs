@@ -6,7 +6,7 @@ import { isMemoryAllocationError } from '../../get-consensus/app/memory.mjs';
 const metrics = ['totalReads', 'assignedReads', 'segments', 'batches'];
 const emptyMetrics = () => ({ totalReads: 0, assignedReads: 0, segments: 0, batches: 0 });
 
-export async function runFileBatches({ files, options, referenceBytes = 0, retainedBytes = 0, createSlot, onProgress = () => {}, onPlan = () => {}, onMemoryPressure = () => {}, environment = globalThis.navigator || {}, retryDelay = 250 }) {
+export async function runFileBatches({ files, options, referenceBytes = 0, retainedBytes = 0, createSlot, onProgress = () => {}, onPlan = () => {}, onMemoryPressure = () => {}, environment = globalThis.navigator || {}, retryDelay }) {
   if (!files.length) throw new Error('FASTQ または FASTQ.gz を選択してください。');
   const started = performance.now();
   const inputs = files.map((file, index) => ({
@@ -186,8 +186,8 @@ export async function runFileBatches({ files, options, referenceBytes = 0, retai
       createSlot: index => {
         const slot = createSlot(index);
         return { initialize: () => slot.initialize(), dispose: () => slot.dispose(),
-          run: async (job, notify) => {
-            const result = await slot.run(job.file, notify, job.size);
+          run: async (job, notify, _inputReadCount, recovery) => {
+            const result = await slot.run(job.file, notify, job.size, recovery);
             bufferedReads -= job.size;
             delete job.file;
             return result;

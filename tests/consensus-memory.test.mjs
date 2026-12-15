@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib';
 import { ByteOutput } from '../public/get-consensus/app/byte-output.mjs';
 import { readFastq, streamFastq } from '../public/get-consensus/app/sequence.mjs';
 import { mapParallel } from '../public/get-consensus/app/parallel.mjs';
-import { isMemoryAllocationError, memoryError, errorDetails } from '../public/get-consensus/app/memory.mjs';
+import { isMemoryAllocationError, memoryError, errorDetails, memoryRetryDelay, waitForMemory } from '../public/get-consensus/app/memory.mjs';
 import { toolScope } from '../public/get-consensus/app/tool-scope.mjs';
 import { ConsensusPipeline, validateOptions } from '../public/get-consensus/app/pipeline.mjs';
 import { phasePositions, haplotypes } from '../public/get-consensus/app/haplotype.mjs';
@@ -184,4 +184,17 @@ test('phasing position list deduplicates 1-based sites and ignores uncalled pile
   assert.deepEqual(haplotypes(sam,variants,references,{...options,phasePileup:sites}),
     haplotypes(sam,variants,references,{...options,phasePileup:'ref\t1\tA\t1\t.\tI\tother\n'+sites}));
   assert.equal(haplotypes(sam,variants,references,{...options,phasePileup:sites}).haplotypes.length,2);
+});
+test('allocation retries reach one lane even on large CPUs and delay is capped and cancellable', async () => {
+  assert.deepEqual([1,2,3,4].map(memoryRetryDelay), [1000,2000,4000,4000]);
+  const controller = new AbortController(), waiting = waitForMemory(3,controller.signal);
+  controller.abort();
+  await assert.rejects(waiting, {name:'AbortError'});
+  const reductions=[], budget={limit:64};
+  const results=await mapParallel(Array.from({length:64},(_,i)=>i),64,async i=>{
+    if(i===0 && reductions.length<7) throw Error('Array buffer allocation failed');
+    return i;
+  },{budget,retryDelay:0,onMemoryPressure:p=>reductions.push(p.limit)});
+  assert.deepEqual(reductions,[32,16,8,4,2,1,1]);
+  assert.equal(results.length,64);
 });
