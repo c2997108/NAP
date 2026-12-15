@@ -1,12 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { blastCounts, ConsensusPipeline, validateOptions } from '../public/get-consensus/app/pipeline.mjs';
-import { BlastCache } from '../public/get-consensus/app/blast-assignments.mjs';
+import { BlastCache, blastRepresentative, compactBlastFasta } from '../public/get-consensus/app/blast-assignments.mjs';
 
 const options=validateOptions({batchSize:1});
 const input=new File([['ACGT','ACGA','ACGC','ACGG','AGGT'].map((seq,index)=>`@r${index}\n${seq}\n+\nIIII\n`).join('')],'sample.fq');
 const job=file=>({file,name:'sample',sample:{reads:5,assigned:0},dbFiles:{}});
 const mockHit=(query,ref)=>`${query}\t${ref}\t4\t100\t250\n`;
+
+test('batch-local BLAST IDs preserve long IDs, misses, duplicate hits and fractional totals after a split retry',async()=>{
+  const reps=['s2','q0','original_'+'x'.repeat(120)].map((id,i)=>({id,seq:['AAAA','CCCC','GGGG'][i]}));
+  assert.equal(compactBlastFasta(reps,'s'),'>s0\nAAAA\n>s1\nCCCC\n>s2\nGGGG\n');
+  const winners={AAAA:[2,0,1],CCCC:[],GGGG:[1,1,2],TTTT:[0]};
+  const seqs=['AAAA','AAAA','CCCC','GGGG','TTTT','AAAA','CCCC','AAAA'];
+  const file=readsFile(seqs);
+  let retries=0;
+  async function run(compactIds) {
+    const tools={async run(tool,args,{files}){
+      const queries=[...files['query.fa'].matchAll(/^>(\S+)\n(\w+)/gm)];
+      if(compactIds) {
+        assert.deepEqual(queries.map(m=>m[1]),queries.map((_,i)=>'q'+i));
+        if(queries.length>1)throw new RangeError('Array buffer allocation failed');
+      }
+      return {exitCode:0,stdout:queries.flatMap(([,id,seq])=>winners[seq].map(i=>mockHit(id,compactIds?'s'+i:reps[i].id))).join('')};
+    }};
+    return new ConsensusPipeline({tools}).searchSample({
+      ...job(file),sample:{reads:seqs.length},compactIds
+    },validateOptions({batchSize:2}),undefined,undefined,{runBatch:(work,signal)=>work(signal,()=>{retries++;})});
+  }
+  const original=await run(false), compact=await run(true);
+  assert.equal(retries,1);
+  assert.equal(compact.sample.assigned,6);
+  assert.equal(original.sample.assigned,compact.sample.assigned);
+  assert.deepEqual([...compact.counts].map(([key,value])=>[blastRepresentative(key,reps).id,value]),[...original.counts]);
+  for(const key of ['s3','s-1','s00','q0','s0.1','s'])assert.throws(()=>blastRepresentative(key,reps),/代表配列ID/);
+  const cache=new BlastCache(), batch=[];
+  cache.claim({id:'q3',seq:'AAAA'},batch);
+  assert.throws(()=>cache.complete(batch,new Map([['q3',['s0']]]),true),/リードID/);
+});
 
 test('five-column BLAST preserves the best score, identity filter and shortest subject tie rule',()=>{
   const hits=[

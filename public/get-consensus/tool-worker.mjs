@@ -125,7 +125,7 @@ self.onmessage = async ({ data }) => {
       : await callTool(tool, args, options);
     // A regular result tells the page's worker host to forget this worker.
     // Only successful intermediate replies leave it available for another job.
-    const reuse = tool === 'mafft' && data.reusable && !result.exitCode && ++mafftJobs < 4;
+    const reuse = tool === 'mafft' && data.reusable && !result.exitCode && ++mafftJobs < 16;
     self.postMessage(reuse ? { mafftResult: result } : { result }, byteTransfers(Object.values(result.files)));
     keepAlive = reuse;
   } catch (error) { self.postMessage({ error: error.stack || error.message || String(error), ...(isMemoryAllocationError(error) ? { code: 'WASM_MEMORY' } : {}) }); }

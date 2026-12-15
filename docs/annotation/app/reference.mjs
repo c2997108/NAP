@@ -1,8 +1,45 @@
 import { gzipTransform } from '../../get-consensus/app/gzip-stream.mjs';
-export async function* lines(file, signal) {
-  let stream = file.stream(), pending = '';
-  const magic = new Uint8Array(await file.slice(0, 2).arrayBuffer());
-  if (magic[0] === 31 && magic[1] === 139) stream = stream.pipeThrough(gzipTransform(file));
+import { isMemoryAllocationError } from '../../get-consensus/app/memory.mjs';
+
+const sizeError = spec => Error(`参照DBのサイズが一致しません: ${spec.url}`);
+
+// The DB builder writes one gzip member per file. ISIZE covers only the
+// last member, so keep the multi-member reader for other gzip inputs.
+async function preparedStream(file, spec, signal) {
+  const expected = spec.bytes;
+  let inflater;
+  if (typeof DecompressionStream === 'function' && file.size >= 18 && expected >= 0 && expected <= 0xffffffff) {
+    const trailer = new DataView(await file.slice(-4).arrayBuffer());
+    signal?.throwIfAborted();
+    if (trailer.getUint32(0, true) === expected) {
+      try { inflater = new DecompressionStream('gzip'); }
+      catch (error) {
+        if (isMemoryAllocationError(error) || !['TypeError', 'NotSupportedError'].includes(error.name)) throw error;
+      }
+    }
+  }
+  signal?.throwIfAborted();
+  const stream = file.stream().pipeThrough(inflater ?? gzipTransform(file), { signal });
+  if (expected === undefined) return stream;
+  let length = 0;
+  return stream.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      length += chunk.byteLength;
+      if (length > expected) throw sizeError(spec);
+      controller.enqueue(chunk);
+    },
+    flush() { if (length !== expected) throw sizeError(spec); }
+  }));
+}
+
+export async function* lines(file, signal, spec) {
+  let stream, pending = '';
+  if (spec?.compression === 'gzip') stream = await preparedStream(file, spec, signal);
+  else {
+    const magic = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+    stream = file.stream();
+    if (magic[0] === 31 && magic[1] === 139) stream = stream.pipeThrough(gzipTransform(file), { signal });
+  }
   const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
   try {
     while (true) {
@@ -15,7 +52,7 @@ export async function* lines(file, signal) {
       pending = pending.slice(start);
     }
     if (pending) yield pending.replace(/\r$/, '');
-  } finally { await reader.cancel(); reader.releaseLock(); }
+  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 export async function* fastaRecords(file, signal) {
   let id, fragments = [];
@@ -55,9 +92,9 @@ export async function* fastaShards(file, maxBases, signal) {
   }
   if (bases) yield { fasta: parts.join(''), subjects };
 }
-export async function readTaxonomy(file, needed, signal) {
+export async function readTaxonomy(file, needed, signal, spec) {
   const map = new Map();
-  for await (const line of lines(file, signal)) {
+  for await (const line of lines(file, signal, spec)) {
     const separator = line.indexOf('\t');
     if (separator < 0) { if (line.trim()) throw Error('分類対応表は参照ID・分類パスのタブ区切り2列です。'); continue; }
     const id = line.slice(0, separator);
@@ -94,9 +131,28 @@ export async function referenceFile(spec, source, signal) {
 }
 export async function referenceBytes(spec, source, signal) {
   const file = await referenceFile(spec, source, signal);
-  const bytes = spec.compression === 'gzip' ? new Uint8Array(await new Response(file.stream().pipeThrough(gzipTransform(file), { signal })).arrayBuffer()) : new Uint8Array(await file.arrayBuffer());
+  if (!Number.isSafeInteger(spec.bytes) || spec.bytes < 0) throw sizeError(spec);
+  let bytes;
+  if (spec.compression === 'gzip') {
+    // Fill one final buffer for normal shards. Never eagerly reserve a huge
+    // buffer based only on a size declared in a user-supplied manifest.
+    if (spec.bytes <= 64 * 1024 * 1024) {
+      bytes = new Uint8Array(spec.bytes);
+      const reader = (await preparedStream(file, spec, signal)).getReader();
+      try {
+        let offset = 0;
+        while (true) {
+          signal?.throwIfAborted();
+          const { value, done } = await reader.read();
+          if (done) break;
+          bytes.set(value, offset);
+          offset += value.byteLength;
+        }
+      } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+    } else bytes = new Uint8Array(await new Response(await preparedStream(file, spec, signal)).arrayBuffer());
+  } else bytes = new Uint8Array(await file.arrayBuffer());
   signal?.throwIfAborted();
-  if (bytes.length !== spec.bytes) throw Error(`参照DBのサイズが一致しません: ${spec.url}`);
+  if (bytes.length !== spec.bytes) throw sizeError(spec);
   return bytes;
 }
 

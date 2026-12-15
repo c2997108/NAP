@@ -33,16 +33,34 @@ export class BlastCache {
     return entry;
   }
 
-  complete(queries, matches) {
-    for (const { id, seq, entry } of queries) {
-      entry.targets = matches.get(id) ?? empty;
+  complete(queries, matches, compactIds = false) {
+    let matched = 0;
+    for (const [index, { id, seq, entry }] of queries.entries()) {
+      const targets = matches.get(compactIds ? 'q' + index : id);
+      if (targets) matched++;
+      entry.targets = targets ?? empty;
       if (this.#entries.get(seq) !== entry) continue;
       for (const target of entry.targets) {
         this.#bytes += 64 + 2 * target.length;
         if (this.#bytes > this.#limit) { this.clear(); break; }
       }
     }
+    if (compactIds && matched !== matches.size) throw Error('BLASTのリードIDを復元できません。');
   }
+}
+
+// Query indices belong to a single call (including a retry after splitting).
+// Subject indices belong to the ordered DB and can stay compact until aggregation.
+export function compactBlastFasta(records, prefix) {
+  return records.map(({ seq }, index) => `>${prefix}${index}\n${seq}\n`).join('');
+}
+
+export function blastRepresentative(key, representatives) {
+  const index = Number(key.slice(1));
+  if (key !== 's' + index || !Number.isSafeInteger(index) || !representatives[index]) {
+    throw Error(`BLASTの代表配列IDを復元できません: ${key}`);
+  }
+  return representatives[index];
 }
 
 // Only the assignment step uses this format. Keep the best bit score before

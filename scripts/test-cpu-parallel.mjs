@@ -9,8 +9,13 @@ import { createServer } from './serve.mjs';
 // Each triplet records active calls, peak overlap and calls started. Offsets
 // are 0 for all commands, 4 for MAFFT, 8 for consensus BLAST and 12 for the
 // long FASTQ in the BLAST fixture. Counter 3 is the split failure switch.
-const audit=`self.addEventListener('message',({data})=>{if(data.__cpuAudit)globalThis.__cpuAudit=new Int32Array(data.__cpuAudit);});
-if(globalThis.Worker){const NativeWorker=globalThis.Worker;globalThis.Worker=class extends NativeWorker{postMessage(data,...args){return super.postMessage({...data,__cpuAudit:globalThis.__cpuAudit?.buffer},...args);}};}
+// Batch-local query IDs no longer contain the original sample name.
+const audit=`self.addEventListener('message',({data})=>{
+  if(data.__cpuAudit)globalThis.__cpuAudit=new Int32Array(data.__cpuAudit);
+  if(data.kind==='blast')globalThis.__cpuSample=data.job.file.name;
+  if(data.__cpuSample)globalThis.__cpuSample=data.__cpuSample;
+});
+if(globalThis.Worker){const NativeWorker=globalThis.Worker;globalThis.Worker=class extends NativeWorker{postMessage(data,...args){return super.postMessage({...data,__cpuAudit:globalThis.__cpuAudit?.buffer,__cpuSample:globalThis.__cpuSample},...args);}};}
 function recordNativeStart(a,offset){const active=Atomics.add(a,offset,1)+1;let old=Atomics.load(a,offset+1);while(active>old){const seen=Atomics.compareExchange(a,offset+1,old,active);if(seen===old)break;old=seen;}Atomics.add(a,offset+2,1);}
 function auditedCall(module,args,tool,query){
   const a=globalThis.__cpuAudit;if(!a)return module.callMain(args);
@@ -18,7 +23,7 @@ function auditedCall(module,args,tool,query){
   if(tool?.startsWith('mafft-'))offsets.push(4);
   if(tool==='blastn'){
     offsets.push(8);
-    if(typeof query==='string'&&query.startsWith('>blast0_'))offsets.push(12);
+    if(globalThis.__cpuSample==='blast-0.fq' && query?.startsWith('>q0\\n'))offsets.push(12);
   }
   for(const offset of offsets)recordNativeStart(a,offset);
   try{return module.callMain(args);}finally{for(const offset of offsets)Atomics.sub(a,offset,1);}

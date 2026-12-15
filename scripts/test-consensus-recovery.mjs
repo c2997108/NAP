@@ -31,6 +31,7 @@ try {
     const { toolScope } = await import('./app/tool-scope.mjs');
     const { haplotypes, phasePositions } = await import('./app/haplotype.mjs');
     const { ConsensusPipeline, validateOptions } = await import('./app/pipeline.mjs');
+    const { compactBlastFasta, blastRepresentative } = await import('./app/blast-assignments.mjs');
     const { mapReads } = await import('./app/mapping.mjs');
     const tools = new ConsensusTools(), records = [{id:'a',seq:'ACGTAACGTTTT'},{id:'b',seq:'ACGTAACGTT'},{id:'c',seq:'ACGTAACGTTTT'}];
     const input = records.map(r=>`>${r.id}\n${r.seq}\n`).join('');
@@ -61,11 +62,11 @@ try {
     audit[0] = 1;
     const pooled = new ConsensusTools({compiledModules:true, reuseMafft:true});
     const scope = toolScope(pooled, {options:{adjustDirection:false}});
-    for (let i=1; i<=5; i++) {
+    for (let i=1; i<=17; i++) {
       const changed = records.map(r=>({...r,id:r.id+i}));
       const expected = fast.stdout.replace(/^>(\w+)$/gm,(_,id)=>'>'+id+i);
       if (await scope.align(changed) !== expected) throw Error('State leaked between MAFFT alignments');
-      if (active !== (i===4 ? 0 : 1)) throw Error('MAFFT worker was not retired after its fourth job');
+      if (active !== (i===16 ? 0 : 1)) throw Error('MAFFT worker was not retired after its sixteenth job');
     }
     // Allocation failure on the borrowed worker must drain the pool and
     // complete using isolated stages, with no live worker after the retry.
@@ -100,9 +101,13 @@ try {
     if(serial.batches!==1 || parallel.batches!==3 || !serial.sam.includes('r4000\t') || serial.sam!==parallel.sam) {
       throw Error('Split minimap2 changed the SAM header, records or read order');
     }
-    const db=await tools.run('makeblastdb',['-in','references.fa','-dbtype','nucl','-blastdb_version','4','-out','db'],{files:{'references.fa':sequences.map((seq,i)=>`>ref${i}\n${seq}\n`).join('')},outputs:null});
-    if(db.exitCode)throw Error(db.stderr);
-    const dbFiles=Object.fromEntries(Object.entries(db.files).filter(([name])=>name.startsWith('db.')));
+    const reps=sequences.map((seq,i)=>({id:'ref'+i,seq}));
+    async function database(fasta) {
+      const db=await tools.run('makeblastdb',['-in','references.fa','-dbtype','nucl','-blastdb_version','4','-out','db'],{files:{'references.fa':fasta},outputs:null});
+      if(db.exitCode)throw Error(db.stderr);
+      return Object.fromEntries(Object.entries(db.files).filter(([name])=>name.startsWith('db.')));
+    }
+    const dbFiles=await database(reps.map(({id,seq})=>`>${id}\n${seq}\n`).join(''));
     const file=new File([Array.from({length:12},(_,i)=>`@r${i}\n${sequences[i%2]}\n+\n${'I'.repeat(sequences[i%2].length)}\n`).join('')],'reads.fq');
     const optionsBlast=validateOptions({batchSize:12}),job=()=>({file,name:'S',sample:{reads:12,assigned:0},dbFiles});
     const baseline=await new ConsensusPipeline({tools}).searchSample(job(),optionsBlast,undefined,undefined,{cacheBytes:0});
@@ -112,7 +117,9 @@ try {
       if(tool==='blastn' && [...settings.files['query.fa'].matchAll(/^>/gm)].length>3)throw Error('BLAST ran out of memory');
       return tools.run(tool,args,settings);
     }};
-    const recoveredBlast=await new ConsensusPipeline({tools:limitedTools}).searchSample(job(),optionsBlast,undefined,undefined,{cacheBytes:0});
+    const compactJob={...job(),compactIds:true,dbFiles:await database(compactBlastFasta(reps,'s'))};
+    const recoveredBlast=await new ConsensusPipeline({tools:limitedTools}).searchSample(compactJob,optionsBlast,undefined,undefined,{cacheBytes:0});
+    recoveredBlast.counts=new Map([...recoveredBlast.counts].map(([key,count])=>[blastRepresentative(key,reps).id,count]));
     for(const result of [baseline,reused,recoveredBlast]) {
       if(result.local.files.size)throw Error('A BLAST intermediate output file was retained');
       if(result.counts.size!==2 || result.counts.get('ref0')!==6 || result.counts.get('ref1')!==6 || result.sample.assigned!==12)throw Error('BLAST assignments differ from the fixture counts');
@@ -122,7 +129,7 @@ try {
   });
   assert.ok(report.pileup.filteredBytes < report.pileup.fullBytes / 100);
   await writeFile(new URL('consensus-recovery-report.json',output),JSON.stringify({testedAt:new Date().toISOString(),browser:browser.version(),...report},null,2)+'\n');
-  console.log('PASS real MAFFT worker reuse, four-job retirement, allocation recovery and stage cleanup');
+  console.log('PASS real MAFFT worker reuse, sixteen-job retirement, allocation recovery and stage cleanup');
   console.log('PASS concurrent MAFFT reuses one compilation per stage and minimap2 matches serial SAM byte for byte');
   console.log(`PASS real samtools restricted pileup preserves reads/depth/haplotypes (${report.pileup.fullBytes} -> ${report.pileup.filteredBytes} bytes)`);
   console.log('PASS real BLAST allocation recovery preserves fixture counts after splitting failed batches without retaining intermediate files');

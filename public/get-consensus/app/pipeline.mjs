@@ -5,7 +5,7 @@ import { callVariants } from './variants.mjs';
 import { haplotypes,phasePositions } from './haplotype.mjs';
 import { mapParallel } from './parallel.mjs';
 import { mapReads } from './mapping.mjs';
-import { BlastCache, BlastTotals, blastMatches, countOutfmt, BLAST_CACHE_BYTES } from './blast-assignments.mjs';
+import { BlastCache, BlastTotals, blastMatches, blastRepresentative, compactBlastFasta, countOutfmt, BLAST_CACHE_BYTES } from './blast-assignments.mjs';
 import { SampleSlots } from './sample-slots.mjs';
 import { ConsensusProgress } from './progress.mjs';
 import { ConsensusSamples } from './sample-client.mjs';
@@ -190,7 +190,7 @@ export class ConsensusPipeline {
 
       return {local:{files:local.files,warnings:local.warnings},sample,entries,ties};
   }
-  async searchSample({file,name,sample,dbFiles},o,signal,onProgress=()=>{},{runBatch,batchConcurrency=1,cacheBytes=BLAST_CACHE_BYTES}={}) {
+  async searchSample({file,name,sample,dbFiles,compactIds=false},o,signal,onProgress=()=>{},{runBatch,batchConcurrency=1,cacheBytes=BLAST_CACHE_BYTES}={}) {
     signal?.throwIfAborted();
     const controller=new AbortController(), workSignal=controller.signal;
     const abort=()=>controller.abort(signal.reason);
@@ -240,9 +240,10 @@ export class ConsensusPipeline {
       onProgress({message:`${name}: BLAST ${start+1}〜${start+order.length} / ${sample.reads} reads（検索 ${records.length} 件）`});
       const search=async reads=>{
         try {
-          const result=await run('blastn',['-db','db','-query','query.fa','-num_threads','1','-outfmt',countOutfmt],{files:{...dbFiles,'query.fa':fasta(reads)}});
+          const query=compactIds ? compactBlastFasta(reads,'q') : fasta(reads);
+          const result=await run('blastn',['-db','db','-query','query.fa','-num_threads','1','-outfmt',countOutfmt],{files:{...dbFiles,'query.fa':query}});
           batchSignal.throwIfAborted();
-          cache.complete(reads,blastMatches(result.stdout,o));
+          cache.complete(reads,blastMatches(result.stdout,o),compactIds);
         } catch(error) {
           batchSignal.throwIfAborted();
           if(!isMemoryAllocationError(error))throw error;
@@ -412,7 +413,7 @@ export class ConsensusPipeline {
     {
       // Scope the reference database and per-sample counts to BLAST aggregation.
       tracker.setGlobal('BLASTデータベース生成',.5);emit('BLAST データベースを生成');
-      const db=await run('makeblastdb',['-in','references.fa','-dbtype','nucl','-blastdb_version','4','-out','db'],{files:{'references.fa':fasta(representatives)},outputs:null});
+      const db=await run('makeblastdb',['-in','references.fa','-dbtype','nucl','-blastdb_version','4','-out','db'],{files:{'references.fa':compactBlastFasta(representatives,'s')},outputs:null});
       const dbFiles=Object.fromEntries(Object.entries(db.files).filter(([name])=>name.startsWith('db.')));
       if(!Object.keys(dbFiles).length) throw new Error('BLAST データベースが生成されませんでした。');
       tracker.setGlobal('BLAST集計',1);emit('BLASTデータベース生成完了');
@@ -427,7 +428,7 @@ export class ConsensusPipeline {
       blastBudget.limit=Math.min(samples.length,blastBatchLimit);
       concurrency.blastBatchLimit=blastBatchLimit;
       emit(`BLASTのリードバッチを最大 ${blastBatchLimit} 件同時に検索`);
-      const blastJobs=samples.map((sample,index)=>({...jobs[index],sample,dbFiles}));
+      const blastJobs=samples.map((sample,index)=>({...jobs[index],sample,dbFiles,compactIds:true}));
       const searched=await mapParallel(blastJobs,blastBudget.limit,(job,index,signal)=>this.sampleJobs.run('blast',{
         job,options:o,batchConcurrency:blastBatchLimit,
       },{signal,onProgress:p=>sampleProgress(job.name,p),slots:blastSlots.forSample()}),poolOptions('BLAST 集計',blastJobs,'blastPeak',blastBudget));
@@ -440,7 +441,11 @@ export class ConsensusPipeline {
         Object.assign(samples.find(s=>s.name===result.sample.name),result.sample);sampleCounts.set(result.sample.name,result.counts);
         for(const [id,count] of result.counts) totals.set(id,(totals.get(id)||0)+count);
       }
-      rawRows=[...totals].sort((a,b)=>b[1]-a[1] || compare(a[0],b[0])).map(([id,total])=>({id,total,seq:allMap.get(id).seq,qual:allMap.get(id).qual,counts:names.map(name=>sampleCounts.get(name).get(id)||0)}));
+      // Only the coordinator needs the original IDs. Restore before tie sorting.
+      rawRows=Array.from(totals,([key,total])=>{
+        const {id,seq,qual}=blastRepresentative(key,representatives);
+        return {id,total,seq,qual,counts:names.map(name=>sampleCounts.get(name).get(key)||0)};
+      }).sort((a,b)=>b.total-a.total || compare(a.id,b.id));
     }
     save('all.cnt.txt','id\t'+names.join('\t')+'\n'+rawRows.map(r=>[r.id,...r.counts].join('\t')+'\n').join(''));
     save('all.cnt.seq.txt','id\tseq\t'+names.join('\t')+'\n'+rawRows.map(r=>[r.id,r.seq,...r.counts].join('\t')+'\n').join(''));

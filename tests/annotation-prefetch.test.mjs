@@ -3,11 +3,67 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { runAnnotation } from '../public/annotation/app/pipeline.mjs';
+import { fastaRecords, readTaxonomy, referenceBytes } from '../public/annotation/app/reference.mjs';
 
 const environment = { hardwareConcurrency: 4, deviceMemory: 8 };
 const sequence = 'ACGT'.repeat(50);
 const file = (data, name) => Object.assign(new Blob([data]), { name });
 const digest = data => createHash('sha256').update(data).digest('hex');
+
+function packedFixture(...parts) {
+  const data = Buffer.concat(parts.map(part => gzipSync(part)));
+  const blob = file(data, 'reference.gz');
+  const spec = { url: blob.name, compression: 'gzip', bytes: Buffer.byteLength(parts.join('')), sha256: digest(data) };
+  return { blob, spec, source: { files: [blob] } };
+}
+
+test('only prepared single-member DB and taxonomy streams use native gzip', async t => {
+  const Native = globalThis.DecompressionStream;
+  t.after(() => { globalThis.DecompressionStream = Native; });
+  let calls = 0;
+  globalThis.DecompressionStream = class extends Native {
+    constructor(format) { super(format); calls++; }
+  };
+  const text = 'unused\tRoot;Other\r\n'.repeat(4000) + 'x\tRoot;魚類';
+  const { blob, spec, source } = packedFixture(text);
+  const expected = new Map([['x', 'Root;魚類']]), needed = new Set(expected.keys());
+  assert.deepEqual(await referenceBytes(spec, source), new TextEncoder().encode(text));
+  assert.deepEqual(await readTaxonomy(blob, needed, undefined, spec), expected);
+  assert.equal(calls, 2);
+  assert.deepEqual(await readTaxonomy(blob, needed), expected);
+  const multi = packedFixture('unused\tOther\n', 'x\tRoot;魚類');
+  assert.deepEqual(await readTaxonomy(multi.blob, needed, undefined, multi.spec), expected);
+  assert.equal(new TextDecoder().decode(await referenceBytes(multi.spec, multi.source)), 'unused\tOther\nx\tRoot;魚類');
+  const records = [];
+  for await (const record of fastaRecords(packedFixture('>r\nAC', 'GT\n').blob)) records.push(record);
+  assert.deepEqual(records, [{ id: 'r', seq: 'ACGT' }]);
+  assert.equal(calls, 2);
+  for (const fallback of [undefined, class { constructor() { throw new TypeError('unsupported gzip'); } }]) {
+    globalThis.DecompressionStream = fallback;
+    assert.deepEqual(await referenceBytes(spec, source), new TextEncoder().encode(text));
+    assert.deepEqual(await readTaxonomy(blob, needed, undefined, spec), expected);
+  }
+  globalThis.DecompressionStream = class { constructor() { throw new RangeError('Array buffer allocation failed'); } };
+  await assert.rejects(referenceBytes(spec, source), /allocation failed/);
+});
+
+test('prepared gzip rejects size errors and CRC corruption even with a matching packed SHA-256', async t => {
+  const original = globalThis.DecompressionStream;
+  t.after(() => { globalThis.DecompressionStream = original; });
+  const { blob, spec, source } = packedFixture('x\tRoot;One\n');
+  for (const bytes of [spec.bytes - 1, spec.bytes + 1, Number.MAX_SAFE_INTEGER]) {
+    await assert.rejects(referenceBytes({ ...spec, bytes }, source), /サイズ/);
+    await assert.rejects(readTaxonomy(blob, new Set(['x']), undefined, { ...spec, bytes }), /サイズ/);
+  }
+  const corrupt = Buffer.from(await blob.arrayBuffer());
+  corrupt[corrupt.length - 8] ^= 1;
+  const damaged = file(corrupt, spec.url), damagedSpec = { ...spec, sha256: digest(corrupt) };
+  for (const decoder of [original, undefined]) {
+    globalThis.DecompressionStream = decoder;
+    await assert.rejects(referenceBytes(damagedSpec, { files: [damaged] }));
+    await assert.rejects(readTaxonomy(damaged, new Set(['x']), undefined, damagedSpec));
+  }
+});
 
 function deferred() {
   let resolve;

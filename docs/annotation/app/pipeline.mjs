@@ -155,7 +155,7 @@ export async function runAnnotation(input, { tools = new ConsensusTools({ compil
   const hits = pool.hits().sort((a,b) => Number(a.query.slice(1)) - Number(b.query.slice(1))), filtered = filterHits(hits, table.rows, o);
   progress(.94, '分類名とLCAを計算', `${filtered.length.toLocaleString()} 件のヒット`);
   if (manifest) taxonomyFile = await referenceFile(manifest.taxonomy, source, signal);
-  const needed = new Set(filtered.map(hit => hit.subject)), taxonomy = await readTaxonomy(taxonomyFile, needed, signal);
+  const needed = new Set(filtered.map(hit => hit.subject)), taxonomy = await readTaxonomy(taxonomyFile, needed, signal, manifest?.taxonomy);
   const missing = [...needed].filter(id => !taxonomy.has(id));
   if (missing.length) warnings.push(`${missing.length} 参照IDの分類パスがありません。元スクリプトと同じく空欄としてLCAを計算しました（例: ${missing.slice(0, 3).join(', ')}）。`);
   let controls = [];

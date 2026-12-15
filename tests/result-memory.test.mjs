@@ -97,7 +97,10 @@ test('growing consensus outputs reduce later sample and BLAST jobs while preserv
   const run=async parallelSamples=>{
     let active=0;const starts=[],progress=[];
     const sampleJobs={async run(kind,{job}) {
-      if(kind==='blast')return {local:{files:new Map(),warnings:[]},sample:job.sample,counts:new Map([['sample0_cluster',3]])};
+      if(kind==='blast'){
+        assert.equal(job.compactIds,true);
+        return {local:{files:new Map(),warnings:[]},sample:job.sample,counts:new Map([['s0',3]])};
+      }
       active++;starts.push({name:job.name,active});await setImmediate();active--;
       // Simulate large saved artifacts through their size metadata; no large
       // allocation is needed to exercise the scheduling policy.
